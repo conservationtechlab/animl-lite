@@ -12,7 +12,7 @@ from time import time
 
 from animl import generator, file_management
 from animl.streaming import Cancelled, Progress, classify_batches
-from animl.utils.general import create_onnx_session, get_onnx_device, softmax
+from animl.utils.general import create_onnx_session, get_onnx_device
 
 FAILED_FILES_NAME = "classification_failed_files.txt"
 
