@@ -14,7 +14,10 @@ from animl import classification, detection, streaming
 class FakeDetector:
     """ONNX-like detector with one fixed box; counts the batches it ran."""
     def __init__(self):
-        self.boxes = np.array([[300, 300, 700, 700, 0.8, 0]], dtype=np.float32)
+        # raw v1000 output [4 + n_classes, anchors]: one box at x, y 300-700 (center 500, size 400)
+        # scored 0.8 for class 0; the other anchors are empty
+        self.boxes = np.zeros((4 + 3, 8), dtype=np.float32)
+        self.boxes[:, 0] = [500, 500, 400, 400, 0.8, 0, 0]
         self.calls = 0
 
     def get_inputs(self):
