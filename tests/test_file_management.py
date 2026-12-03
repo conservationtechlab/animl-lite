@@ -386,3 +386,35 @@ def test_build_file_manifest_unreadable_video_keeps_exiftool_for_the_rest(tmp_pa
     helper.assert_called_once()
     assert helper.return_value.get_metadata.call_count == 2
     assert result.sort_values("filepath")["createdate"].notna().tolist() == [False, True]
+
+
+def test_build_file_manifest_should_cancel_while_listing(image_dir: Path, tmp_path: Path):
+    from animl.streaming import Cancelled
+
+    out_file = tmp_path / "manifest.csv"
+    with pytest.raises(Cancelled) as info:
+        file_management.build_file_manifest(image_dir, exif=False, out_file=str(out_file),
+                                            should_cancel=lambda: True)
+    assert info.value.partial is None
+    assert not out_file.exists()
+
+
+def test_build_file_manifest_should_cancel_while_reading_exif(tmp_path: Path):
+    from unittest.mock import patch
+    from animl.streaming import Cancelled
+
+    _write_videos(tmp_path, ["v1.mp4", "v2.mp4", "v3.mp4"])
+    calls = []
+
+    def should_cancel():
+        # 3 checks while listing, then cancel before the second file's exif is read
+        calls.append(None)
+        return len(calls) > 4
+
+    with patch("animl.file_management.exiftool.ExifToolHelper") as helper:
+        helper.return_value.get_metadata.return_value = [{}]
+        helper.return_value.running = True
+        with pytest.raises(Cancelled):
+            file_management.build_file_manifest(str(tmp_path), exif=True, should_cancel=should_cancel)
+    assert helper.return_value.get_metadata.call_count == 1
+    helper.return_value.terminate.assert_called_once()
