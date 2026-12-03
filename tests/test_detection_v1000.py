@@ -15,7 +15,6 @@ import pytest
 from PIL import Image
 
 from animl import detection
-from animl.utils.general import non_max_suppression_v1000
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SORREL = FIXTURES / "md_v1000.0.0-sorrel.onnx"
@@ -55,30 +54,42 @@ def _images(tmp_path, n):
     return paths
 
 
-class TestNonMaxSuppressionV1000:
+def _convert(boxes, conf=0.1):
+    """Run one image of raw v1000 output through _convert_detections on a 960x960 input"""
+    batch = (np.zeros((1, 3, 960, 960), np.float32), ["img.jpg"], [0], np.array([[960, 960]]))
+    return detection._convert_detections(_raw(boxes)[None], batch, letterbox=False,
+                                         confidence_threshold=conf, model_type="megadetector_v1000")[0]
+
+
+class TestConvertV1000:
     def test_overlapping_box_of_same_class_is_dropped(self):
-        raw = _raw([(100, 100, 50, 50, 0, 0.9), (102, 100, 50, 50, 0, 0.8)])[None]
-        out = non_max_suppression_v1000(raw, conf_thres=0.1)
-        assert len(out[0]) == 1
-        assert out[0][0, 4] == pytest.approx(0.9)
+        result = _convert([(100, 100, 50, 50, 0, 0.9), (102, 100, 50, 50, 0, 0.8)])
+        assert [d["conf"] for d in result["detections"]] == pytest.approx([0.9])
 
     def test_overlapping_boxes_of_different_classes_are_kept(self):
-        raw = _raw([(100, 100, 50, 50, 0, 0.9), (102, 100, 50, 50, 1, 0.8)])[None]
-        out = non_max_suppression_v1000(raw, conf_thres=0.1)
-        assert sorted(out[0][:, 5]) == [0, 1]
+        result = _convert([(100, 100, 50, 50, 0, 0.9), (102, 100, 50, 50, 1, 0.8)])
+        assert [d["category"] for d in result["detections"]] == [1, 2]
 
-    def test_box_is_converted_to_corners(self):
-        out = non_max_suppression_v1000(_raw([(100, 200, 40, 60, 2, 0.5)])[None], conf_thres=0.1)
-        assert out[0][0].tolist() == pytest.approx([80, 170, 120, 230, 0.5, 2])
+    def test_moderate_overlap_is_kept_at_iou_0_7(self):
+        """Same-class boxes with IoU about 0.6 are both kept: sorrel uses IoU 0.7, not v5's 0.45"""
+        result = _convert([(100, 100, 100, 100, 0, 0.9), (125, 100, 100, 100, 0, 0.8)])
+        assert len(result["detections"]) == 2
+
+    def test_box_is_converted_to_corner_and_size(self):
+        det = _convert([(480, 480, 96, 192, 2, 0.5)])["detections"][0]
+        assert [det["bbox_x"], det["bbox_y"], det["bbox_w"], det["bbox_h"]] == pytest.approx([0.45, 0.4, 0.1, 0.2])
+        assert det["conf"] == pytest.approx(0.5)
+        assert det["category"] == 3
 
     def test_threshold_below_old_fixed_floor_is_used(self):
         """The old export dropped everything under 0.25 regardless of confidence_threshold"""
-        out = non_max_suppression_v1000(_raw([(100, 100, 50, 50, 0, 0.15)])[None], conf_thres=0.1)
-        assert len(out[0]) == 1
+        assert len(_convert([(100, 100, 50, 50, 0, 0.15)])["detections"]) == 1
+        assert len(_convert([(100, 100, 50, 50, 0, 0.15)], conf=0.2)["detections"]) == 0
 
     def test_empty_image(self):
-        out = non_max_suppression_v1000(_raw([])[None], conf_thres=0.1)
-        assert out[0].shape == (0, 6)
+        result = _convert([])
+        assert result["detections"] == []
+        assert result["category"] == 0
 
 
 class TestDetectV1000:

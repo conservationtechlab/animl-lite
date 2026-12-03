@@ -541,73 +541,19 @@ def non_max_suppression(raw, conf_thres=0.1, iou_thres=0.45, max_det=300,
         conf = scores[np.arange(len(pred)), cls]
         keep = conf > conf_thres
         pred, cls, conf = pred[keep], cls[keep], conf[keep]
-        out.append(_class_nms(pred[:, :4], conf, cls, iou_thres, max_det, max_nms, agnostic))
+        # empty after threshold
+        if not len(pred):
+            out.append(np.zeros((0, 6), np.float32))
+            continue
+        # convert xywh(center) -> xyxy
+        cx, cy, w, h = pred[:, :4].T                        
+        boxes = np.stack([cx - w/2, cy - h/2, cx + w/2, cy + h/2], 1)
+        if len(boxes) > max_nms:
+            top = conf.argsort()[::-1][:max_nms]
+            boxes, cls, conf = boxes[top], cls[top], conf[top]
+        # per-class NMS
+        offset = 0 if agnostic else cls[:, None] * 7680     
+        k = _nms(boxes + offset, conf, iou_thres)[:max_det]
+        out.append(np.concatenate([boxes[k], conf[k, None], cls[k, None]], 1).astype(np.float32))
     return out
-
-
-def non_max_suppression_v1000(raw, conf_thres=0.1, iou_thres=0.7, max_det=300,
-                              max_nms=30000, agnostic=False):
-    """
-    Non-max suppression for raw YOLOv8-style output, such as MegaDetector v1000
-
-    MegaDetector v1000 is exported to ONNX without the Ultralytics NMS wrapper,
-    because that wrapper runs NMS in a Python loop that the export unrolls for
-    batch size 1: the exported graph only post-processes the first image of a
-    batch and returns zeros for the rest. Doing NMS here covers every image.
-
-    The defaults (IoU 0.7, at most 300 boxes, class-wise) match Ultralytics'
-    own post-processing, so results match the old file's built-in NMS apart
-    from conf_thres, which the old file fixed at 0.25.
-
-    Args:
-        raw (np.ndarray): model output [batch, 4 + n_classes, anchors], boxes as center x, center y, w, h
-        conf_thres (float): keep boxes whose best class score is above this
-        iou_thres (float): IoU above which a lower-scoring box of the same class is dropped
-        max_det (int): most boxes kept per image
-        max_nms (int): most boxes passed into NMS per image, highest scores first
-        agnostic (bool): if True, suppress overlapping boxes across classes
-
-    Returns:
-        list of np.ndarray: one [n, 6] array per image: x1, y1, x2, y2, score, class
-    """
-    out = []
-    for pred in raw.transpose(0, 2, 1):  # [anchors, 4 + n_classes]
-        scores = pred[:, 4:]
-        cls = scores.argmax(1)
-        conf = scores[np.arange(len(pred)), cls]
-        keep = conf > conf_thres
-        out.append(_class_nms(pred[keep, :4], conf[keep], cls[keep], iou_thres, max_det, max_nms, agnostic))
-    return out
-
-
-def _class_nms(xywh, conf, cls, iou_thres, max_det, max_nms, agnostic):
-    """
-    Class-wise NMS on boxes that already passed the confidence threshold
-
-    Called by non_max_suppression (MegaDetector v5) and non_max_suppression_v1000
-    once each has reduced its own output layout to boxes, scores and classes.
-    Kept separate so both share one box conversion and NMS step instead of two
-    copies that could drift apart.
-
-    Args:
-        xywh (np.ndarray): [n, 4] boxes as center x, center y, w, h
-        conf (np.ndarray): [n] scores
-        cls (np.ndarray): [n] class indices
-        iou_thres, max_det, max_nms, agnostic: as in non_max_suppression
-
-    Returns:
-        np.ndarray: [k, 6] float32: x1, y1, x2, y2, score, class
-    """
-    if not len(xywh):
-        return np.zeros((0, 6), np.float32)
-    # convert xywh(center) -> xyxy
-    cx, cy, w, h = xywh.T
-    boxes = np.stack([cx - w/2, cy - h/2, cx + w/2, cy + h/2], 1)
-    if len(boxes) > max_nms:
-        top = conf.argsort()[::-1][:max_nms]
-        boxes, cls, conf = boxes[top], cls[top], conf[top]
-    # per-class NMS: shift each class's boxes apart so they never overlap
-    offset = 0 if agnostic else cls[:, None] * 7680
-    k = _nms(boxes + offset, conf, iou_thres)[:max_det]
-    return np.concatenate([boxes[k], conf[k, None], cls[k, None]], 1).astype(np.float32)
  

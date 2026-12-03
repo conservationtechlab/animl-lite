@@ -18,7 +18,6 @@ from animl.generator import ManifestGenerator
 from animl.utils.general import (_normalize_boxes, _xyxy2xywh, _scale_letterbox, get_onnx_device,
                                  _crop_clarity, _frame_score, _normalize_aspect_mode,
                                  _coerce_weights, ScoreWeights, non_max_suppression,
-                                 non_max_suppression_v1000,
                                  _laplacian_variance, create_onnx_session)
 from animl.utils.visualization import MD_LABELS
 
@@ -243,7 +242,13 @@ def _convert_detections(predictions: list,
             raise ValueError(f"MegaDetector v1000 output has shape {predictions.shape}, which looks like a file "
                              "exported with NMS built in. That export only returns detections for the first "
                              "image of each batch. Re-export the model with nms=False.")
-        predictions = non_max_suppression_v1000(predictions, conf_thres=confidence_threshold)
+        # reshape to the v5 layout [batch, anchors, 5 + n_classes] with an objectness of 1,
+        # so non_max_suppression's class score (objectness * class) is the v1000 class score.
+        # IoU 0.7 is the value sorrel was trained and validated with
+        predictions = predictions.transpose(0, 2, 1)
+        objectness = np.ones(predictions.shape[:2] + (1,), predictions.dtype)
+        predictions = np.concatenate([predictions[..., :4], objectness, predictions[..., 4:]], axis=2)
+        predictions = non_max_suppression(predictions, conf_thres=confidence_threshold, iou_thres=0.7)
 
     for i, pred in enumerate(predictions):
 
