@@ -35,10 +35,6 @@ from animl import generator
 from animl.utils.general import ScoreWeights, softmax
 from animl.utils.visualization import MD_LABELS
 
-__all__ = ['Cancelled', 'Progress', 'DetectionBatchResult', 'ClassificationBatchResult',
-           'EmbeddingBatchResult', 'detect_batch', 'detect_batches', 'classify_batch',
-           'classify_batches', 'embed_batch', 'embed_batches', 'iter_manifest_batches']
-
 
 class Cancelled(Exception):
     """
