@@ -7,6 +7,7 @@ from animl import file_management
 from animl import generator
 from animl import pipeline
 from animl import reid
+from animl import streaming
 from animl import utils
 from animl import video_processing
 
@@ -40,10 +41,17 @@ from animl.utils import (MD_COLORS, MD_LABELS, animlr, check_exiftool,
                          get_version, non_max_suppression,
                          plot_all_bounding_boxes, plot_box, softmax,
                          visualization,)
+from animl.streaming import (Cancelled, ClassificationBatchResult, DetectionBatchResult,
+                             EmbeddingBatchResult, Progress, classify_batch, classify_batches,
+                             detect_batch, detect_batches, embed_batch, embed_batches,
+                             iter_manifest_batches,)
 from animl.video_processing import (extract_frames, get_frame_as_image, get_images,
                                     get_videos,)
 
-__all__ = ['IMAGE_EXTENSIONS', 'MD_COLORS', 'MD_LABELS',
+__all__ = ['Cancelled', 'ClassificationBatchResult', 'DetectionBatchResult',
+           'EmbeddingBatchResult', 'Progress', 'classify_batch', 'classify_batches',
+           'detect_batch', 'detect_batches', 'embed_batch', 'embed_batches',
+           'iter_manifest_batches', 'streaming', 'IMAGE_EXTENSIONS', 'MD_COLORS', 'MD_LABELS',
            'MEGADESCRIPTOR_L_NORMALIZE', 'MEGADESCRIPTOR_L_SIZE',
            'MEGADETECTORv5_SIZE', 'MIEWID_NORMALIZE', 'MIEWID_SIZE',
            'ManifestGenerator', 'SDZWA_CLASSIFIER_SIZE', 'VALID_EXTENSIONS',

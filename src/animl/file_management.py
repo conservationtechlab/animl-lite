@@ -15,7 +15,7 @@ import PIL
 import cv2
 import exiftool
 import yaml
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.tiff', '.tif', '.ppm'}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".wmv",
@@ -29,7 +29,8 @@ def build_file_manifest(image_dir: str,
                         data_timezone: Optional[str] = None,
                         station_depth: Optional[int] = None,
                         camera_depth: Optional[int] = None,
-                        recursive: bool = True):
+                        recursive: bool = True,
+                        should_cancel: Optional[Callable[[], bool]] = None):
     """
     Find Image/Video Files and Gather exif Data.
 
@@ -46,6 +47,9 @@ def build_file_manifest(image_dir: str,
                             For example, if file paths are in the format "image_dir/station/camera/date/file.jpg",
                             camera_depth would be 2 (0 indexed). If None, camera column will not be created.
         recursive (bool): recursively search through all child directories
+        should_cancel (callable): called before every file is listed and before its exif data is read; if it
+                                  returns True the run stops and animl.streaming.Cancelled is raised with
+                                  partial=None. Nothing is written to out_file for a cancelled run
 
     Returns:
         files (pd.DataFrame): list of files with or without file modify dates
@@ -59,7 +63,14 @@ def build_file_manifest(image_dir: str,
     files = Path(image_dir).rglob("*.*") if recursive else Path(image_dir).glob("*.*")
 
     # only keep images and videos
-    files = [str(f) for f in files if Path(f).suffix.lower() in VALID_EXTENSIONS]
+    found = []
+    for f in files:
+        if should_cancel is not None and should_cancel():
+            from animl.streaming import Cancelled  # not at the top: streaming imports this module
+            raise Cancelled()
+        if Path(f).suffix.lower() in VALID_EXTENSIONS:
+            found.append(str(f))
+    files = found
 
     # no files found, return empty dataframe
     if not files:
@@ -93,6 +104,9 @@ def build_file_manifest(image_dir: str,
         exiftool_failed = False
         try:
             for i, row in files.iterrows():
+                if should_cancel is not None and should_cancel():
+                    from animl.streaming import Cancelled  # not at the top: streaming imports this module
+                    raise Cancelled()
                 if row["extension"] in IMAGE_EXTENSIONS:
                     try:
                         img = PIL.Image.open(row['filepath'])
