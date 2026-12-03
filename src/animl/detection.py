@@ -232,9 +232,23 @@ def _convert_detections(predictions: list,
 
     results = []
 
-    # Run non-max suppression for MegaDetector v5 models to filter overlapping detections
+    # Run non-max suppression for MegaDetector models to filter overlapping detections
     if model_type in ["megadetector_v5", "megadetector_v5a", "megadetector_v5b"]:
         predictions = non_max_suppression(predictions, conf_thres=confidence_threshold, iou_thres=0.45)
+    elif model_type == "megadetector_v1000":
+        # raw output is [batch, 4 + n_classes, anchors]; the old export with NMS
+        # built in gives [batch, 300, 6] and only fills the first image of a batch
+        if predictions.shape[1] >= predictions.shape[2]:
+            raise ValueError(f"MegaDetector v1000 output has shape {predictions.shape}, which looks like a file "
+                             "exported with NMS built in. That export only returns detections for the first "
+                             "image of each batch. Re-export the model with nms=False.")
+        # reshape to the v5 layout [batch, anchors, 5 + n_classes] with an objectness of 1,
+        # so non_max_suppression's class score (objectness * class) is the v1000 class score.
+        # IoU 0.7 is the value sorrel was trained and validated with
+        predictions = predictions.transpose(0, 2, 1)
+        objectness = np.ones(predictions.shape[:2] + (1,), predictions.dtype)
+        predictions = np.concatenate([predictions[..., :4], objectness, predictions[..., 4:]], axis=2)
+        predictions = non_max_suppression(predictions, conf_thres=confidence_threshold, iou_thres=0.7)
 
     for i, pred in enumerate(predictions):
 
