@@ -53,7 +53,8 @@ def extract_reid_embeddings(model,
                             num_workers: int = 2,
                             quiet: bool = True,
                             progress: Optional[Callable[[Progress], None]] = None,
-                            should_cancel: Optional[Callable[[], bool]] = None):
+                            should_cancel: Optional[Callable[[], bool]] = None,
+                            decode_processes: int = 0):
     """
     Wrapper for re-identification embedding extraction
 
@@ -64,6 +65,8 @@ def extract_reid_embeddings(model,
         batch_size (int): number of images per batch
         prefetch_size (int): number of batches to prefetch
         num_workers (int): number of worker threads for data loading
+        decode_processes (int): if > 0, decode and resize images in this many worker processes (see
+                                    ManifestGenerator; needs an ``if __name__ == "__main__":`` guard in scripts)
         quiet (bool): if True, suppress the progress bar
         progress (callable): called with an animl.streaming.Progress after every batch
         should_cancel (callable): called before every batch; if it returns True the run stops between
@@ -91,6 +94,7 @@ def extract_reid_embeddings(model,
                                        batch_size=batch_size,
                                        prefetch_size=prefetch_size,
                                        num_workers=num_workers,
+                                       decode_processes=decode_processes,
                                        quiet=quiet)
         try:
             for step in embed_batches(model, dataloader, total_items=len(manifest),

@@ -66,7 +66,8 @@ def detect(detector,
            checkpoint_path: Optional[str] = None,
            checkpoint_frequency: int = -1,
            progress: Optional[Callable[[Progress], None]] = None,
-           should_cancel: Optional[Callable[[], bool]] = None) -> tuple[list[dict], list]:
+           should_cancel: Optional[Callable[[], bool]] = None,
+           decode_processes: int = 0) -> tuple[list[dict], list]:
     """
     Runs Detector model on a batches of image files.
 
@@ -90,6 +91,8 @@ def detect(detector,
         batch_size (int): number of images per batch
         prefetch_size (int): number of batches to prefetch
         num_workers (int): number of worker threads for data loading
+        decode_processes (int): if > 0, decode and resize images in this many worker processes (see
+                                    ManifestGenerator; needs an ``if __name__ == "__main__":`` guard in scripts)
         quiet (bool): if True, suppress the progress bar
         device (str): specify to run on cpu or gpu
         checkpoint_path (str): path to checkpoint file
@@ -166,6 +169,7 @@ def detect(detector,
                                    batch_size=batch_size,
                                    prefetch_size=prefetch_size,
                                    num_workers=num_workers,
+                                   decode_processes=decode_processes,
                                    quiet=quiet)
 
     start_time = time.time()
