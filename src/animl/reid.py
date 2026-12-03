@@ -5,12 +5,13 @@ Code to run Miew_ID and other re-identification models
 
 """
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 import pandas as pd
 import numpy as np
 
 from animl.utils.general import create_onnx_session, get_onnx_device
 from animl.generator import ManifestGenerator
+from animl.streaming import Cancelled, Progress, embed_batches
 
 
 MIEWID_SIZE = 440
@@ -50,7 +51,9 @@ def extract_reid_embeddings(model,
                             batch_size: int = 1,
                             prefetch_size: int = 2,
                             num_workers: int = 2,
-                            quiet: bool = True):
+                            quiet: bool = True,
+                            progress: Optional[Callable[[Progress], None]] = None,
+                            should_cancel: Optional[Callable[[], bool]] = None):
     """
     Wrapper for re-identification embedding extraction
 
@@ -62,6 +65,11 @@ def extract_reid_embeddings(model,
         prefetch_size (int): number of batches to prefetch
         num_workers (int): number of worker threads for data loading
         quiet (bool): if True, suppress the progress bar
+        progress (callable): called with an animl.streaming.Progress after every batch
+        should_cancel (callable): called before every batch; if it returns True the run stops between
+                                  batches and animl.streaming.Cancelled is raised with
+                                  partial=(embeddings, failed_rows): one row per manifest row as in the
+                                  return value, NaN for rows not done or failed (None if nothing was done)
 
     Returns:
         output (np.ndarray): one embedding per manifest row, NaN for rows that failed to load
@@ -84,23 +92,33 @@ def extract_reid_embeddings(model,
                                        prefetch_size=prefetch_size,
                                        num_workers=num_workers,
                                        quiet=quiet)
-        for collated, failed in dataloader:
-            failed_rows.extend(failed)
-            if collated is None:  # entire batch was bad
-                continue
-            outputs = model.run(None, {model.get_inputs()[0].name: collated[0]})
-            output.extend(outputs)
-            rows.extend(collated[-1].tolist())
+        try:
+            for step in embed_batches(model, dataloader, total_items=len(manifest),
+                                      should_cancel=should_cancel, on_progress=progress):
+                failed_rows.extend(step.failed)
+                if step.embeddings is None:  # entire batch was bad
+                    continue
+                output.append(step.embeddings)
+                rows.extend(step.rows)
+        except Cancelled as cancelled:
+            partial = _by_row(output, rows, len(manifest)) if len(output) > 0 else None
+            raise Cancelled((partial, failed_rows), cancelled.batches_done) from None
 
         if len(output) == 0:
             raise ValueError("None of the images could be loaded; see failed rows above.")
         if len(failed_rows) > 0:
             print(f"Warning: {len(failed_rows)} images could not be loaded, their embeddings are NaN.")
         # one embedding per manifest row, NaN for rows that failed to load
-        emb = np.vstack(output)
-        output = np.full((len(manifest), emb.shape[1]), np.nan, dtype=np.float32)
-        output[rows] = emb
+        output = _by_row(output, rows, len(manifest))
     return output
+
+
+def _by_row(embeddings: list, rows: list, n_rows: int) -> np.ndarray:
+    """Place batch embeddings at their manifest rows; rows without one are NaN."""
+    emb = np.vstack(embeddings)
+    out = np.full((n_rows, emb.shape[1]), np.nan, dtype=np.float32)
+    out[rows] = emb
+    return out
 
 
 def remove_diagonal(A: np.ndarray) -> np.ndarray:

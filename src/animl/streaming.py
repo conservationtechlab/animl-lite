@@ -1,10 +1,11 @@
 """
 Batch streaming for callers that drive animl-lite themselves (job systems, services, GUIs)
 
-detect() and classify() run a whole list of files in one call. This module exposes the same steps
+detect(), classify() and reid.extract_reid_embeddings() run a whole list of files in one call. This module exposes the same steps
 one batch at a time, so a caller can
 
-* feed batches from its own iterator (``detect_batches`` and ``classify_batches`` take any iterable
+* feed batches from its own iterator (``detect_batches``, ``classify_batches`` and ``embed_batches``
+  take any iterable
   of ``(batch, failed)`` pairs; ``iter_manifest_batches`` builds one from a manifest),
 * receive the results of each batch as soon as it is computed,
 * be told how far it is (a ``Progress`` per batch, or a callback),
@@ -26,7 +27,7 @@ Cancelling raises ``Cancelled`` between batches, never inside one, and never ret
 silently: ``Cancelled.partial`` holds what was finished.
 """
 from dataclasses import dataclass
-from typing import Any, Callable, Iterable, Iterator, Optional, Sequence
+from typing import Any, Callable, Iterable, Iterator, Optional, Sequence, Union
 import numpy as np
 import pandas as pd
 
@@ -35,8 +36,8 @@ from animl.utils.general import ScoreWeights, softmax
 from animl.utils.visualization import MD_LABELS
 
 __all__ = ['Cancelled', 'Progress', 'DetectionBatchResult', 'ClassificationBatchResult',
-           'detect_batch', 'detect_batches', 'classify_batch', 'classify_batches',
-           'iter_manifest_batches']
+           'EmbeddingBatchResult', 'detect_batch', 'detect_batches', 'classify_batch',
+           'classify_batches', 'embed_batch', 'embed_batches', 'iter_manifest_batches']
 
 
 class Cancelled(Exception):
@@ -45,7 +46,8 @@ class Cancelled(Exception):
 
     Attributes:
         partial: what was finished before the cancel. For detect(): (results, failed_files);
-                 for classify(): (predictions, failed_rows); for the *_batches iterators: None,
+                 for classify(): (predictions, failed_rows); for extract_reid_embeddings():
+                 (embeddings, failed_rows); for the *_batches iterators: None,
                  because the caller already received every earlier batch.
         batches_done (int): number of batches that were finished
     """
@@ -118,14 +120,18 @@ def iter_manifest_batches(manifest: pd.DataFrame,
                           file_col: str = 'filepath',
                           crop: bool = False,
                           crop_coord: str = 'relative',
-                          normalize: bool = True,
+                          normalize: Union[bool, dict] = True,
                           letterbox: bool = True,
                           batch_size: int = 1,
                           prefetch_size: int = 2,
                           num_workers: int = 2,
                           quiet: bool = True) -> generator.ManifestGenerator:
     """
-    Make the loader that detect() and classify() use, for use with detect_batches/classify_batches.
+    Make the loader that detect(), classify() and extract_reid_embeddings() use, for use with
+    detect_batches, classify_batches and embed_batches.
+
+    ``normalize`` is True, False or a dict with "mean" and "std", as ManifestGenerator takes it
+    (re-identification models use a dict, e.g. reid.MIEWID_NORMALIZE).
 
     Returns:
         a ManifestGenerator. ``len()`` is the number of batches, ``.manifest`` the manifest it
@@ -189,6 +195,27 @@ def detect_batch(detector,
                                score_weights=score_weights)
 
 
+@dataclass(frozen=True)
+class EmbeddingBatchResult:
+    """
+    Result of one embedding (re-identification) batch.
+
+    Attributes:
+        index (int): position of the batch, from 0
+        embeddings (Optional[np.ndarray]): one embedding per item that loaded, in batch order;
+                                           None if the whole batch failed
+        rows (list): for each embedding, the manifest row it belongs to (the last element of the
+                     batch tuple), or an empty list if the source gave none
+        failed (list): the failed items of this batch, as given by the batch source
+        progress (Progress): state after this batch
+    """
+    index: int
+    embeddings: Optional[np.ndarray]
+    rows: list
+    failed: list
+    progress: Progress
+
+
 def classify_batch(model, batch) -> np.ndarray:
     """
     Run the classifier on one batch and softmax each row, exactly as classify() does.
@@ -202,6 +229,25 @@ def classify_batch(model, batch) -> np.ndarray:
     """
     output = model.run(None, {model.get_inputs()[0].name: batch[0]})[0]
     return softmax(output)
+
+
+def embed_batch(model, batch) -> np.ndarray:
+    """
+    Run an embedding model (e.g. MiewID, MegaDescriptor) on one batch, as extract_reid_embeddings() does.
+
+    Args:
+        model: an ONNX Runtime session, or anything with get_inputs() and run()
+        batch (tuple): a batch as described in the module docstring (not None)
+
+    Returns:
+        np.ndarray of shape (items, dimensions): the model's first output, unchanged
+    """
+    return model.run(None, {model.get_inputs()[0].name: batch[0]})[0]
+
+
+def _batch_rows(batch) -> list:
+    """The manifest rows of a batch's items, or [] if the source gave none."""
+    return [] if batch is None or len(batch) < 5 else [int(r) for r in batch[4]]
 
 
 def _drive(batches: Iterable, should_cancel: Optional[Callable[[], bool]], total_items: Optional[int],
@@ -300,7 +346,27 @@ def classify_batches(model,
         return None if batch is None else classify_batch(model, batch)
 
     def make(index, predictions, batch, failed, progress):
-        rows: Sequence = [] if batch is None or len(batch) < 5 else [int(r) for r in batch[4]]
-        return ClassificationBatchResult(index, predictions, rows, list(failed), progress)
+        rows: Sequence = _batch_rows(batch)
+        return ClassificationBatchResult(index, predictions, list(rows), list(failed), progress)
+
+    return _drive(batches, should_cancel, total_items, on_progress, step, make)
+
+
+def embed_batches(model,
+                  batches: Iterable,
+                  total_items: Optional[int] = None,
+                  should_cancel: Optional[Callable[[], bool]] = None,
+                  on_progress: Optional[Callable[[Progress], None]] = None) -> Iterator[EmbeddingBatchResult]:
+    """
+    Embed a stream of batches with a re-identification model, yielding one EmbeddingBatchResult per batch.
+
+    Arguments and behaviour as detect_batches(). Build the batches with iter_manifest_batches(...,
+    crop=True, normalize=<the model's mean and std>), as extract_reid_embeddings() does.
+    """
+    def step(batch):
+        return None if batch is None else embed_batch(model, batch)
+
+    def make(index, embeddings, batch, failed, progress):
+        return EmbeddingBatchResult(index, embeddings, _batch_rows(batch), list(failed), progress)
 
     return _drive(batches, should_cancel, total_items, on_progress, step, make)

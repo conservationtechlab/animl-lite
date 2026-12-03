@@ -53,3 +53,45 @@ def test_nothing_loaded_raises(images):
     _, _, missing = images
     with pytest.raises(ValueError, match="None of the images could be loaded"):
         extract_reid_embeddings(_FakeReid(), _manifest([(missing, 0.0)]), resize=8, num_workers=0)
+
+
+def test_progress_and_cancel_keep_rows_in_place(images):
+    """Progress per batch; a cancel carries the embeddings done so far, still one row per manifest row."""
+    from animl import streaming
+    dark, bright, missing = images
+    manifest = _manifest([(dark, 0.0), (missing, 0.0), (bright, 0.0), (dark, 0.0)])
+    seen = []
+    full = extract_reid_embeddings(_FakeReid(), manifest, resize=8, batch_size=2, num_workers=0,
+                                   progress=seen.append)
+    assert [(p.batches_done, p.items_done, p.items_failed) for p in seen] == [(1, 2, 1), (2, 4, 1)]
+    calls = iter([False, True])
+    with pytest.raises(streaming.Cancelled) as info:
+        extract_reid_embeddings(_FakeReid(), manifest, resize=8, batch_size=2, num_workers=0,
+                                should_cancel=lambda: next(calls))
+    partial, failed = info.value.partial
+    assert failed == [1]
+    assert partial.shape == full.shape
+    assert np.allclose(partial[0], full[0])
+    assert np.isnan(partial[1:]).all()  # failed row, and rows of the batch never run
+
+
+def test_embed_batches_matches_extract(images):
+    """The streaming iterator gives the same embeddings, at the same manifest rows."""
+    from animl import streaming
+    dark, bright, missing = images
+    manifest = _manifest([(dark, 0.0), (bright, 0.0), (missing, 0.0)])
+    loader = streaming.iter_manifest_batches(manifest, 8, 8, crop=True, batch_size=2, num_workers=0)
+    steps = list(streaming.embed_batches(_FakeReid(), loader, total_items=len(manifest)))
+    rows = [r for s in steps for r in s.rows]
+    emb = np.vstack([s.embeddings for s in steps if s.embeddings is not None])
+    full = extract_reid_embeddings(_FakeReid(), manifest, resize=8, batch_size=2, num_workers=0)
+    assert rows == [0, 1]
+    assert np.allclose(emb, full[rows])
+    assert [f for s in steps for f in s.failed] == [2]
+    assert steps[-1].progress.items_total == 3
+
+
+def test_default_arguments_are_unchanged():
+    import inspect
+    params = inspect.signature(extract_reid_embeddings).parameters
+    assert params["progress"].default is None and params["should_cancel"].default is None
