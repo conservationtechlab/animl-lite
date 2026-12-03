@@ -249,3 +249,14 @@ class TestPublicFunctions:
         serial = reid.extract_reid_embeddings(FakeClassifier(), manifest.copy(), **kwargs)
         parallel = reid.extract_reid_embeddings(FakeClassifier(), manifest.copy(), decode_processes=2, **kwargs)
         np.testing.assert_array_equal(serial, parallel)
+
+
+class TestStreaming:
+    def test_iter_manifest_batches_passes_decode_processes_on(self, tmp_path):
+        from animl import streaming
+        manifest = _make_manifest(tmp_path, 7)
+        kwargs = dict(resize_width=16, resize_height=16, batch_size=2, num_workers=0)
+        assert streaming.iter_manifest_batches(manifest, **kwargs).decode_processes == 0
+        parallel = streaming.iter_manifest_batches(manifest, decode_processes=2, **kwargs)
+        assert parallel.decode_processes == 2
+        _assert_same(list(streaming.iter_manifest_batches(manifest, **kwargs)), list(parallel))

@@ -15,7 +15,9 @@ one batch at a time, so a caller can
 
 There is no global state. The only thread is the manifest generator's prefetch thread, which is
 owned by the iterator and stopped when it is closed or garbage collected; pass ``num_workers=0``
-for none at all.
+for none at all. With ``decode_processes > 0`` images are decoded in that many worker processes instead
+(see ManifestGenerator; the script needs an ``if __name__ == "__main__":`` guard), also stopped when the
+iterator is closed or garbage collected.
 
 A batch is the tuple ``ManifestGenerator`` produces: ``(images, file_paths, frames, sizes, rows)``
 with ``images`` a float32 array of shape (B, C, H, W) and ``sizes`` the original (height, width) of
@@ -121,7 +123,8 @@ def iter_manifest_batches(manifest: pd.DataFrame,
                           batch_size: int = 1,
                           prefetch_size: int = 2,
                           num_workers: int = 2,
-                          quiet: bool = True) -> generator.ManifestGenerator:
+                          quiet: bool = True,
+                          decode_processes: int = 0) -> generator.ManifestGenerator:
     """
     Make the loader that detect(), classify() and extract_reid_embeddings() use, for use with
     detect_batches, classify_batches and embed_batches.
@@ -144,7 +147,8 @@ def iter_manifest_batches(manifest: pd.DataFrame,
                                        batch_size=batch_size,
                                        prefetch_size=prefetch_size,
                                        num_workers=num_workers,
-                                       quiet=quiet)
+                                       quiet=quiet,
+                                       decode_processes=decode_processes)
 
 
 def detect_batch(detector,
