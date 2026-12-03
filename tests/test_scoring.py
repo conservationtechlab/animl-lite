@@ -213,9 +213,9 @@ def test_frame_score_rejects_bad_aspect_mode():
 
 def test_convert_detections_default_is_neutral():
     pred, batch = _batch()
-    default = _convert_detections(pred, batch, letterbox=False, calculate_clarity=True)[0]['detections'][0]['score']
+    default = _convert_detections(pred, batch, letterbox=False, model_type="megadetector", calculate_clarity=True)[0]['detections'][0]['score']
     pred, batch = _batch()
-    none = _convert_detections(pred, batch, letterbox=False, calculate_clarity=True,
+    none = _convert_detections(pred, batch, letterbox=False, model_type="megadetector", calculate_clarity=True,
                                aspect_mode=None)[0]['detections'][0]['score']
     assert default == pytest.approx(none)
 
@@ -240,23 +240,23 @@ def _batch(height=1080, width=1920, size=64):
 
 def test_convert_detections_adds_clarity_and_score():
     pred, batch = _batch()
-    det = _convert_detections(pred, batch, letterbox=False, calculate_clarity=True)[0]['detections'][0]
+    det = _convert_detections(pred, batch, letterbox=False, model_type="megadetector", calculate_clarity=True)[0]['detections'][0]
     assert 0.0 <= det['clarity'] <= 1.0
     assert det['score'] > 0
 
 
 def test_convert_detections_without_clarity_has_no_score():
     pred, batch = _batch()
-    det = _convert_detections(pred, batch, letterbox=False)[0]['detections'][0]
+    det = _convert_detections(pred, batch, letterbox=False, model_type="megadetector")[0]['detections'][0]
     assert 'score' not in det
 
 
 def test_convert_detections_aspect_mode_changes_score():
     pred, batch = _batch()
-    wide = _convert_detections(pred, batch, letterbox=False, calculate_clarity=True,
+    wide = _convert_detections(pred, batch, letterbox=False, model_type="megadetector", calculate_clarity=True,
                                aspect_mode="wide")[0]['detections'][0]['score']
     pred, batch = _batch()
-    tall = _convert_detections(pred, batch, letterbox=False, calculate_clarity=True,
+    tall = _convert_detections(pred, batch, letterbox=False, model_type="megadetector", calculate_clarity=True,
                                aspect_mode="tall")[0]['detections'][0]['score']
     assert wide > tall  # the box is wider than tall
 
@@ -264,7 +264,7 @@ def test_convert_detections_aspect_mode_changes_score():
 def test_convert_detections_rejects_bad_aspect_mode():
     pred, batch = _batch()
     with pytest.raises(ValueError):
-        _convert_detections(pred, batch, letterbox=False, calculate_clarity=True, aspect_mode="sideways")
+        _convert_detections(pred, batch, letterbox=False, model_type="megadetector", calculate_clarity=True, aspect_mode="sideways")
 
 
 def test_aspect_modes_constant():
@@ -274,5 +274,5 @@ def test_aspect_modes_constant():
 def test_convert_detections_rejects_bad_weights():
     pred, batch = _batch()
     with pytest.raises(ValueError):
-        _convert_detections(pred, batch, letterbox=False, calculate_clarity=True,
+        _convert_detections(pred, batch, letterbox=False, model_type="megadetector", calculate_clarity=True,
                             score_weights={'conf': 1.0})

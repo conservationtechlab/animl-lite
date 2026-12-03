@@ -18,6 +18,7 @@ from animl.generator import ManifestGenerator
 from animl.utils.general import (_normalize_boxes, _xyxy2xywh, _scale_letterbox, get_onnx_device,
                                  _crop_clarity, _frame_score, _normalize_aspect_mode,
                                  _coerce_weights, ScoreWeights, non_max_suppression,
+                                 non_max_suppression_v1000,
                                  _laplacian_variance, create_onnx_session)
 from animl.utils.visualization import MD_LABELS
 
@@ -232,9 +233,17 @@ def _convert_detections(predictions: list,
 
     results = []
 
-    # Run non-max suppression for MegaDetector v5 models to filter overlapping detections
+    # Run non-max suppression for MegaDetector models to filter overlapping detections
     if model_type in ["megadetector_v5", "megadetector_v5a", "megadetector_v5b"]:
         predictions = non_max_suppression(predictions, conf_thres=confidence_threshold, iou_thres=0.45)
+    elif model_type == "megadetector_v1000":
+        # raw output is [batch, 4 + n_classes, anchors]; the old export with NMS
+        # built in gives [batch, 300, 6] and only fills the first image of a batch
+        if predictions.shape[1] >= predictions.shape[2]:
+            raise ValueError(f"MegaDetector v1000 output has shape {predictions.shape}, which looks like a file "
+                             "exported with NMS built in. That export only returns detections for the first "
+                             "image of each batch. Re-export the model with nms=False.")
+        predictions = non_max_suppression_v1000(predictions, conf_thres=confidence_threshold)
 
     for i, pred in enumerate(predictions):
 
