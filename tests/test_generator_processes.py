@@ -202,9 +202,11 @@ class FakeDetector:
     def run(self, _names, feed):
         x = feed["images"]
         m = x.reshape(x.shape[0], -1).mean(axis=1)
-        boxes = np.zeros((x.shape[0], 1, 6), dtype=np.float32)
-        boxes[:, 0, 0:4] = [100, 100, 400, 400]
-        boxes[:, 0, 4] = 0.5 + m / 4  # confidence follows the pixels, so each image has its own result
+        # raw v1000 output [batch, 4 + n_classes, anchors]: one box at x, y 100-400 (center 250, size 300)
+        # for class 0; the other anchors are empty
+        boxes = np.zeros((x.shape[0], 4 + 3, 8), dtype=np.float32)
+        boxes[:, 0:4, 0] = [250, 250, 300, 300]
+        boxes[:, 4, 0] = 0.5 + m / 4  # confidence follows the pixels, so each image has its own result
         return [boxes]
 
 
