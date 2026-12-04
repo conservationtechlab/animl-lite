@@ -96,11 +96,11 @@ def classify(model,
              batch_size: int = 1,
              prefetch_size: int = 2,
              num_workers: int = 2,
+             decode_processes: int = 0,
              out_file: Optional[str] = None,
              quiet: bool = True,
              progress: Optional[Callable[[Progress], None]] = None,
-             should_cancel: Optional[Callable[[], bool]] = None,
-             decode_processes: int = 0):
+             should_cancel: Optional[Callable[[], bool]] = None):
     """
     Predict species using classifier model.
 

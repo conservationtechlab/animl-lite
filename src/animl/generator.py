@@ -54,9 +54,9 @@ class ManifestGenerator:
                  batch_size: int = 16,
                  prefetch_size: int = 2,
                  num_workers: int = 2,
+                 decode_processes: int = 0,
                  dtype: np.dtype = np.float32,
-                 quiet: bool = True,
-                 decode_processes: int = 0) -> None:
+                 quiet: bool = True) -> None:
 
         self.manifest = manifest.reset_index(drop=True)
         self.file_col = file_col

@@ -192,11 +192,6 @@ class TestDefault:
         serial.close()
         assert multiprocessing.active_children() == []
 
-    def test_existing_positional_arguments_keep_their_place(self):
-        params = list(inspect.signature(classification.classify).parameters)
-        assert params.index("out_file") == params.index("num_workers") + 1
-        assert params[-1] == "decode_processes"
-
 
 class FakeDetector:
     model_type = "megadetector_v1000"

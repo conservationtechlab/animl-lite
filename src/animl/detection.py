@@ -62,12 +62,12 @@ def detect(detector,
            batch_size: int = 1,
            prefetch_size: int = 2,
            num_workers: int = 2,
+           decode_processes: int = 0,
            quiet: bool = True,
            checkpoint_path: Optional[str] = None,
            checkpoint_frequency: int = -1,
            progress: Optional[Callable[[Progress], None]] = None,
-           should_cancel: Optional[Callable[[], bool]] = None,
-           decode_processes: int = 0) -> tuple[list[dict], list]:
+           should_cancel: Optional[Callable[[], bool]] = None) -> tuple[list[dict], list]:
     """
     Runs Detector model on a batches of image files.
 

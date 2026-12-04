@@ -123,8 +123,8 @@ def iter_manifest_batches(manifest: pd.DataFrame,
                           batch_size: int = 1,
                           prefetch_size: int = 2,
                           num_workers: int = 2,
-                          quiet: bool = True,
-                          decode_processes: int = 0) -> generator.ManifestGenerator:
+                          decode_processes: int = 0,
+                          quiet: bool = True) -> generator.ManifestGenerator:
     """
     Make the loader that detect(), classify() and extract_reid_embeddings() use, for use with
     detect_batches, classify_batches and embed_batches.
@@ -147,8 +147,8 @@ def iter_manifest_batches(manifest: pd.DataFrame,
                                        batch_size=batch_size,
                                        prefetch_size=prefetch_size,
                                        num_workers=num_workers,
-                                       quiet=quiet,
-                                       decode_processes=decode_processes)
+                                       decode_processes=decode_processes,
+                                       quiet=quiet)
 
 
 def detect_batch(detector,
