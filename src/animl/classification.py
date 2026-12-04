@@ -96,6 +96,7 @@ def classify(model,
              batch_size: int = 1,
              prefetch_size: int = 2,
              num_workers: int = 2,
+             decode_processes: int = 0,
              out_file: Optional[str] = None,
              quiet: bool = True,
              progress: Optional[Callable[[Progress], None]] = None,
@@ -117,6 +118,8 @@ def classify(model,
                                   batches and animl.streaming.Cancelled is raised with
                                   partial=(predictions so far or None, failed_rows). Nothing is written
                                   to out_file for a cancelled run
+        decode_processes (int): if > 0, decode and resize images in this many worker processes (see
+                                    ManifestGenerator; needs an ``if __name__ == "__main__":`` guard in scripts)
 
     Returns:
         predictions (np.array): array of softmaxed logits for each class for each image that loaded
@@ -150,6 +153,7 @@ def classify(model,
                                               batch_size=batch_size,
                                               prefetch_size=prefetch_size,
                                               num_workers=num_workers,  # 4 threads for loading
+                                              decode_processes=decode_processes,
                                               quiet=quiet)
 
     # Single File
@@ -165,6 +169,7 @@ def classify(model,
                                               batch_size=batch_size,
                                               prefetch_size=prefetch_size,
                                               num_workers=num_workers,
+                                              decode_processes=decode_processes,
                                               quiet=quiet)
     # List of Files
     elif isinstance(detections, list):
@@ -179,6 +184,7 @@ def classify(model,
                                               batch_size=batch_size,
                                               prefetch_size=prefetch_size,
                                               num_workers=num_workers,
+                                              decode_processes=decode_processes,
                                               quiet=quiet)
     else:
         raise AssertionError("Input must be a data frame of crops, single file path or vector of file paths.")

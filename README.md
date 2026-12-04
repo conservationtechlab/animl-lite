@@ -65,6 +65,22 @@ python -m animl /path/to/animl.yml
 
 ## Usage
 
+### Parallel decoding
+Decoding and resizing images is single-threaded by default, which can leave a GPU waiting.
+`detect`, `classify`, `extract_reid_embeddings` and `ManifestGenerator` take an opt-in `decode_processes`
+argument (default 0, the serial path) that decodes in that many worker processes. Batches are identical to the
+serial ones and come out in manifest order.
+```python
+mdresults = animl.detect(detector, allframes, resize_width=640, resize_height=640, decode_processes=4)
+```
+Workers are started with the `spawn` method, so a script that uses `decode_processes` must guard its entry point
+(required on Windows and macOS, harmless elsewhere):
+```python
+if __name__ == "__main__":
+    main()
+```
+`scripts/bench_decode.py` compares serial and parallel loading on your data.
+
 ### Inference
 The functionality of animl can be parcelated into its individual functions to suit your data and scripting needs.
 The sandbox.ipynb notebook has all of these steps available for further exploration.

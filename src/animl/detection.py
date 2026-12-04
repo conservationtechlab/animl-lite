@@ -62,6 +62,7 @@ def detect(detector,
            batch_size: int = 1,
            prefetch_size: int = 2,
            num_workers: int = 2,
+           decode_processes: int = 0,
            quiet: bool = True,
            checkpoint_path: Optional[str] = None,
            checkpoint_frequency: int = -1,
@@ -90,6 +91,8 @@ def detect(detector,
         batch_size (int): number of images per batch
         prefetch_size (int): number of batches to prefetch
         num_workers (int): number of worker threads for data loading
+        decode_processes (int): if > 0, decode and resize images in this many worker processes (see
+                                    ManifestGenerator; needs an ``if __name__ == "__main__":`` guard in scripts)
         quiet (bool): if True, suppress the progress bar
         device (str): specify to run on cpu or gpu
         checkpoint_path (str): path to checkpoint file
@@ -166,6 +169,7 @@ def detect(detector,
                                    batch_size=batch_size,
                                    prefetch_size=prefetch_size,
                                    num_workers=num_workers,
+                                   decode_processes=decode_processes,
                                    quiet=quiet)
 
     start_time = time.time()
