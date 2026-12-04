@@ -6,7 +6,7 @@ parse_detections() converts json output into a dataframe
 
 """
 from shutil import copyfile
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 import time
 import numpy as np
 import pandas as pd
@@ -15,6 +15,7 @@ from tqdm import tqdm
 
 from animl import file_management
 from animl.generator import ManifestGenerator
+from animl.streaming import Cancelled, Progress, detect_batches
 from animl.utils.general import (_normalize_boxes, _xyxy2xywh, _scale_letterbox, get_onnx_device,
                                  _crop_clarity, _frame_score, _normalize_aspect_mode,
                                  _coerce_weights, ScoreWeights, non_max_suppression,
@@ -61,9 +62,12 @@ def detect(detector,
            batch_size: int = 1,
            prefetch_size: int = 2,
            num_workers: int = 2,
+           decode_processes: int = 0,
            quiet: bool = True,
            checkpoint_path: Optional[str] = None,
-           checkpoint_frequency: int = -1,) -> tuple[list[dict], list]:
+           checkpoint_frequency: int = -1,
+           progress: Optional[Callable[[Progress], None]] = None,
+           should_cancel: Optional[Callable[[], bool]] = None) -> tuple[list[dict], list]:
     """
     Runs Detector model on a batches of image files.
 
@@ -87,10 +91,16 @@ def detect(detector,
         batch_size (int): number of images per batch
         prefetch_size (int): number of batches to prefetch
         num_workers (int): number of worker threads for data loading
+        decode_processes (int): if > 0, decode and resize images in this many worker processes (see
+                                    ManifestGenerator; needs an ``if __name__ == "__main__":`` guard in scripts)
         quiet (bool): if True, suppress the progress bar
         device (str): specify to run on cpu or gpu
         checkpoint_path (str): path to checkpoint file
         checkpoint_frequency (int): write results to checkpoint file every N images
+        progress (callable): called with an animl.streaming.Progress after every batch
+        should_cancel (callable): called before every batch; if it returns True the run stops between
+                                    batches, the checkpoint (if any) is written, and animl.streaming.Cancelled
+                                    is raised with partial=(results, failed_files)
 
     Returns:
         tuple of list of dicts, each dict represents detections on one image, and list of files that failed to load
@@ -159,38 +169,38 @@ def detect(detector,
                                    batch_size=batch_size,
                                    prefetch_size=prefetch_size,
                                    num_workers=num_workers,
+                                   decode_processes=decode_processes,
                                    quiet=quiet)
 
     start_time = time.time()
     failed_files = []
-    for batch, failed in dataloader:
-        count += 1
-        # generator reports manifest rows; detect reports their files
-        failed_files.extend(dataloader.manifest.iloc[failed][file_col].tolist())
+    try:
+        for step in detect_batches(detector,
+                                   dataloader,
+                                   letterbox=letterbox,
+                                   category_map=category_map,
+                                   confidence_threshold=confidence_threshold,
+                                   calculate_clarity=calculate_clarity,
+                                   aspect_mode=aspect_mode,
+                                   score_weights=score_weights,
+                                   total_items=len(dataloader.manifest),
+                                   should_cancel=should_cancel,
+                                   on_progress=progress):
+            count += 1
+            # generator reports manifest rows; detect reports their files
+            failed_files.extend(dataloader.manifest.iloc[step.failed][file_col].tolist())
 
-        # handle bad batches (eg. empty images, corrupted files)
-        if batch is None:
-            continue
+            # bad batches (eg. empty images, corrupted files) have no results
+            results.extend(step.results)
 
-        # ONNX Runtime inference
-        input_name = detector.get_inputs()[0].name
-        outputs = detector.run(None, {input_name: batch[0]})[0]
-        outputs = _convert_detections(outputs,
-                                      batch,
-                                      letterbox,
-                                      confidence_threshold=confidence_threshold,
-                                      category_map=category_map,
-                                      model_type=detector.model_type,
-                                      calculate_clarity=calculate_clarity,
-                                      aspect_mode=aspect_mode,
-                                      score_weights=score_weights)
-        # Process outputs to match expected format
-        results.extend(outputs)
-
-        # Write a checkpoint if necessary
-        if checkpoint_frequency != -1 and count % checkpoint_frequency == 0:
-            print('Writing a new checkpoint after having processed {} images since last restart'.format(count))
+            # Write a checkpoint if necessary
+            if checkpoint_frequency != -1 and count % checkpoint_frequency == 0:
+                print('Writing a new checkpoint after having processed {} images since last restart'.format(count))
+                _save_detection_checkpoint(checkpoint_path, results)
+    except Cancelled as cancelled:
+        if checkpoint_path:
             _save_detection_checkpoint(checkpoint_path, results)
+        raise Cancelled((results, failed_files), cancelled.batches_done) from None
 
     if not quiet:
         print(f"\nFinished detection. Total images processed: {len(results)} at {round(len(results)/(time.time() - start_time), 1)} img/s.")
@@ -232,9 +242,23 @@ def _convert_detections(predictions: list,
 
     results = []
 
-    # Run non-max suppression for MegaDetector v5 models to filter overlapping detections
+    # Run non-max suppression for MegaDetector models to filter overlapping detections
     if model_type in ["megadetector_v5", "megadetector_v5a", "megadetector_v5b"]:
         predictions = non_max_suppression(predictions, conf_thres=confidence_threshold, iou_thres=0.45)
+    elif model_type == "megadetector_v1000":
+        # raw output is [batch, 4 + n_classes, anchors]; the old export with NMS
+        # built in gives [batch, 300, 6] and only fills the first image of a batch
+        if predictions.shape[1] >= predictions.shape[2]:
+            raise ValueError(f"MegaDetector v1000 output has shape {predictions.shape}, which looks like a file "
+                             "exported with NMS built in. That export only returns detections for the first "
+                             "image of each batch. Re-export the model with nms=False.")
+        # reshape to the v5 layout [batch, anchors, 5 + n_classes] with an objectness of 1,
+        # so non_max_suppression's class score (objectness * class) is the v1000 class score.
+        # IoU 0.7 is the value sorrel was trained and validated with
+        predictions = predictions.transpose(0, 2, 1)
+        objectness = np.ones(predictions.shape[:2] + (1,), predictions.dtype)
+        predictions = np.concatenate([predictions[..., :4], objectness, predictions[..., 4:]], axis=2)
+        predictions = non_max_suppression(predictions, conf_thres=confidence_threshold, iou_thres=0.7)
 
     for i, pred in enumerate(predictions):
 

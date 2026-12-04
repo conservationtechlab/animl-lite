@@ -80,6 +80,39 @@ def test_export_coco_skips_nan_bbox(tmp_path: Path, required_results_manifest: p
     assert len(coco["annotations"]) == 0
 
 
+def test_export_coco_category_id_matches_prediction(tmp_path: Path, required_results_manifest: pd.DataFrame):
+    coco = export.export_coco(required_results_manifest.copy(), {7: "jaguar"}, tmp_path / "coco.json")
+    assert [a["category_id"] for a in coco["annotations"]] == [7]
+
+
+def test_export_coco_accepts_string_category_keys(tmp_path: Path, required_results_manifest: pd.DataFrame):
+    coco = export.export_coco(required_results_manifest.copy(), {"0": "empty", "1": "jaguar"}, tmp_path / "coco.json")
+    assert sorted(c["id"] for c in coco["categories"]) == [0, 1]
+    assert [a["category_id"] for a in coco["annotations"]] == [1]
+
+
+def test_export_coco_unknown_prediction_gets_minus_one(tmp_path: Path, required_results_manifest: pd.DataFrame):
+    manifest = required_results_manifest.copy()
+    manifest["prediction"] = "moose"
+    coco = export.export_coco(manifest, {1: "jaguar"}, tmp_path / "coco.json")
+    assert [a["category_id"] for a in coco["annotations"]] == [-1]
+
+
+def test_export_coco_bbox_is_absolute_xywh(tmp_path: Path, required_results_manifest: pd.DataFrame):
+    coco = export.export_coco(required_results_manifest.copy(), {1: "jaguar"}, tmp_path / "coco.json")
+    ann = coco["annotations"][0]
+    # relative [0.1, 0.2, 0.3, 0.4] on a 100x50 image
+    assert ann["bbox"] == pytest.approx([10, 10, 30, 20])
+    assert ann["area"] == pytest.approx(30 * 20)
+
+
+def test_export_coco_one_image_per_file(tmp_path: Path, required_results_manifest: pd.DataFrame):
+    manifest = pd.concat([required_results_manifest, required_results_manifest], ignore_index=True)
+    coco = export.export_coco(manifest, {1: "jaguar"}, tmp_path / "coco.json")
+    assert len(coco["images"]) == 1
+    assert len(coco["annotations"]) == 2
+
+
 @pytest.mark.parametrize(
     "missing_col",
     [
@@ -156,3 +189,17 @@ def test_export_megadetector_output_is_valid_json(tmp_path: Path, required_resul
     export.export_megadetector(required_results_manifest.copy(), out_file=out_file, prompt=False)
     loaded = json.loads(out_file.read_text())
     assert loaded["info"]["format_version"] == "3.0"
+
+
+def test_export_camtrapdp_writes_files(tmp_path: Path, required_results_manifest: pd.DataFrame):
+    media, observations, _ = export.export_camtrapdp(required_results_manifest.copy(), tmp_path / "dp")
+    for name in ("media.csv", "observations.csv", "datapackage.json"):
+        assert (tmp_path / "dp" / name).exists()
+    assert len(media) == 1
+    assert len(observations) == 1
+
+
+def test_export_camptrapdp_alias_warns(tmp_path: Path, required_results_manifest: pd.DataFrame):
+    with pytest.warns(DeprecationWarning):
+        export.export_camptrapdp(required_results_manifest.copy(), tmp_path / "dp")
+    assert (tmp_path / "dp" / "datapackage.json").exists()

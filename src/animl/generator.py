@@ -17,6 +17,8 @@ from PIL import Image, ImageFile, ImageOps
 from collections import deque
 import threading
 import queue
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 
 from animl.file_management import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 
@@ -30,6 +32,15 @@ class ManifestGenerator:
 
     This class does NOT inherit from torch.utils.data.Dataset. It behaves like a
     sequence/iterable and can be indexed; it returns numpy arrays instead of torch.Tensors.
+
+    Loading is single-threaded by default. num_workers > 0 adds one prefetch thread, which overlaps
+    loading with the model but still decodes in one thread. decode_processes > 0 decodes and resizes
+    in that many worker processes instead; batches are identical to the serial ones and come out in
+    manifest order, with at most max(prefetch_size, decode_processes) batches in flight. Workers use
+    the 'spawn' start method, so a script that iterates with decode_processes > 0 must be importable
+    without side effects, i.e. start its work under an ``if __name__ == "__main__":`` guard
+    (required on Windows and macOS). The pool lives for one iteration and is stopped when the loop
+    ends, is left early, raises or the iterator is closed or garbage collected.
     '''
     def __init__(self, 
                  manifest: pd.DataFrame,
@@ -43,6 +54,7 @@ class ManifestGenerator:
                  batch_size: int = 16,
                  prefetch_size: int = 2,
                  num_workers: int = 2,
+                 decode_processes: int = 0,
                  dtype: np.dtype = np.float32,
                  quiet: bool = True) -> None:
 
@@ -57,6 +69,7 @@ class ManifestGenerator:
         self.letterbox = bool(letterbox)
         self.prefetch_size = max(1, prefetch_size)
         self.num_workers = max(0, num_workers)
+        self.decode_processes = max(0, int(decode_processes))
         self.dtype = dtype
         self.quiet = quiet
         
@@ -91,7 +104,9 @@ class ManifestGenerator:
         return (len(self.manifest) + self.batch_size - 1) // self.batch_size
     
     def __iter__(self) -> Generator:
-        '''Iterate over (batch, failed rows) with optional async prefetching.'''
+        '''Iterate over (batch, failed rows) with optional async prefetching or process pool.'''
+        if self.decode_processes > 0:
+            return self._iter_with_processes()
         if self.num_workers > 0:
             return self._iter_with_prefetch()
         else:
@@ -160,6 +175,54 @@ class ManifestGenerator:
             if self._prefetch_thread:
                 self._prefetch_thread.join(timeout=5)
     
+    def _iter_with_processes(self) -> Generator:
+        '''Iteration with decoding and resizing in worker processes.
+
+        Each task is one batch: a slice of the manifest goes to a worker, which builds the batch with
+        the same code as the serial path. Tasks are submitted ahead of the consumer, up to a window,
+        and results are taken in submission order.'''
+        n_rows = len(self.manifest)
+        starts = list(range(0, n_rows, self.batch_size))
+        if not starts:
+            return
+        config = dict(resize_height=self.resize_height, resize_width=self.resize_width,
+                      file_col=self.file_col, crop=self.crop, crop_coord=self.crop_coord,
+                      normalize=self.normalize, letterbox=self.letterbox,
+                      batch_size=self.batch_size, dtype=self.dtype)
+        window = max(self.prefetch_size, self.decode_processes)
+        pool = ProcessPoolExecutor(max_workers=min(self.decode_processes, len(starts)),
+                                   mp_context=multiprocessing.get_context("spawn"))
+        try:
+            pending = deque()
+            submitted = 0
+
+            def submit_next():
+                nonlocal submitted
+                start = starts[submitted]
+                rows = self.manifest.iloc[start:start + self.batch_size]
+                pending.append(pool.submit(_load_batch_in_worker, config, start, rows))
+                submitted += 1
+
+            while submitted < min(window, len(starts)):
+                submit_next()
+
+            iterator = range(len(starts))
+            if not self.quiet:
+                try:
+                    from tqdm import tqdm
+                    iterator = tqdm(iterator, desc="Loading batches", unit="batch")
+                except ImportError:
+                    pass
+
+            for _ in iterator:
+                result = pending.popleft().result()
+                if submitted < len(starts):
+                    submit_next()  # keep the window full while the consumer works on this batch
+                yield result
+        finally:
+            # drop queued work; at most the batches being decoded right now are waited for
+            pool.shutdown(wait=True, cancel_futures=True)
+
     def _prefetch_worker(self, batch_queue: queue.Queue, stop_event: threading.Event) -> None:
         '''Worker thread that prefetches batches.'''
         try:
@@ -353,3 +416,15 @@ class ManifestGenerator:
         mean = np.array(mean, dtype=self.dtype).reshape(3, 1, 1)
         std = np.array(std, dtype=self.dtype).reshape(3, 1, 1)
         return (img - mean) / std
+
+
+def _load_batch_in_worker(config: dict, start: int, rows: pd.DataFrame) -> Tuple[Optional[Tuple], list]:
+    '''Load one batch in a worker process. rows are the manifest rows start, start + 1, ...
+
+    Runs the serial code on the slice, then maps the row positions back to the whole manifest.'''
+    loader = ManifestGenerator(rows, num_workers=0, decode_processes=0, **config)
+    batch, failed = loader._load_batch(list(range(len(rows))))
+    failed = [start + i for i in failed]
+    if batch is not None:
+        batch = batch[:4] + (batch[4] + start,)
+    return batch, failed

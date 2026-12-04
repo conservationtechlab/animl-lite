@@ -4,14 +4,15 @@ Tools for Saving, Loading, and Using Species Classifiers
 @ Kyra Swanson 2023
 '''
 import json
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 import pandas as pd
 import numpy as np
 from pathlib import Path
 from time import time
 
 from animl import generator, file_management
-from animl.utils.general import create_onnx_session, get_onnx_device, softmax
+from animl.streaming import Cancelled, Progress, classify_batches
+from animl.utils.general import create_onnx_session, get_onnx_device
 
 FAILED_FILES_NAME = "classification_failed_files.txt"
 
@@ -95,8 +96,11 @@ def classify(model,
              batch_size: int = 1,
              prefetch_size: int = 2,
              num_workers: int = 2,
+             decode_processes: int = 0,
              out_file: Optional[str] = None,
-             quiet: bool = True):
+             quiet: bool = True,
+             progress: Optional[Callable[[Progress], None]] = None,
+             should_cancel: Optional[Callable[[], bool]] = None):
     """
     Predict species using classifier model.
 
@@ -109,6 +113,13 @@ def classify(model,
         crop (bool): use bbox to crop images before feeding into model
         normalize (bool): normalize the tensor before inference
         out_file (str): path to save prediction results to
+        progress (callable): called with an animl.streaming.Progress after every batch
+        should_cancel (callable): called before every batch; if it returns True the run stops between
+                                  batches and animl.streaming.Cancelled is raised with
+                                  partial=(predictions so far or None, failed_rows). Nothing is written
+                                  to out_file for a cancelled run
+        decode_processes (int): if > 0, decode and resize images in this many worker processes (see
+                                    ManifestGenerator; needs an ``if __name__ == "__main__":`` guard in scripts)
 
     Returns:
         predictions (np.array): array of softmaxed logits for each class for each image that loaded
@@ -142,6 +153,7 @@ def classify(model,
                                               batch_size=batch_size,
                                               prefetch_size=prefetch_size,
                                               num_workers=num_workers,  # 4 threads for loading
+                                              decode_processes=decode_processes,
                                               quiet=quiet)
 
     # Single File
@@ -157,6 +169,7 @@ def classify(model,
                                               batch_size=batch_size,
                                               prefetch_size=prefetch_size,
                                               num_workers=num_workers,
+                                              decode_processes=decode_processes,
                                               quiet=quiet)
     # List of Files
     elif isinstance(detections, list):
@@ -171,18 +184,23 @@ def classify(model,
                                               batch_size=batch_size,
                                               prefetch_size=prefetch_size,
                                               num_workers=num_workers,
+                                              decode_processes=decode_processes,
                                               quiet=quiet)
     else:
         raise AssertionError("Input must be a data frame of crops, single file path or vector of file paths.")
 
     # Predict
     start_time = time()
-    for collated, failed in dataset:
-        failed_rows.extend(failed)
-        if collated is None:  # entire batch was bad
-            continue
-        output = model.run(None, {model.get_inputs()[0].name: collated[0]})[0]
-        raw_output.extend(softmax(output))
+    try:
+        for step in classify_batches(model, dataset, total_items=len(dataset.manifest),
+                                     should_cancel=should_cancel, on_progress=progress):
+            failed_rows.extend(step.failed)
+            if step.predictions is None:  # entire batch was bad
+                continue
+            raw_output.extend(step.predictions)
+    except Cancelled as cancelled:
+        partial = np.vstack(raw_output) if len(raw_output) > 0 else None
+        raise Cancelled((partial, failed_rows), cancelled.batches_done) from None
 
     if len(raw_output) == 0:
         raise ValueError("None of the detections could be loaded; see failed rows above.")
