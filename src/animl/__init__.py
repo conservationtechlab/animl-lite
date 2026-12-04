@@ -16,7 +16,8 @@ from animl.classification import (classify, load_class_list, load_classifier,
                                   single_classification,)
 from animl.detection import (detect, get_animals, get_empty, load_detector,
                              parse_detections,)
-from animl.export import (export_camptrapdp, export_camtrapR, export_coco,
+from animl.export import (export_camptrapdp, export_camtrapdp,
+                          export_camtrapR, export_coco,
                           export_folders, export_megadetector,
                           export_timelapse, export_yolo, remove_link,
                           update_labels_from_folders,)
@@ -61,7 +62,7 @@ __all__ = ['Cancelled', 'ClassificationBatchResult', 'DetectionBatchResult',
            'classify', 'compute_batched_distance_matrix',
            'compute_distance_matrix', 'cosine_distance', 'detect', 'detection',
            'euclidean_squared_distance', 'export', 'export_camptrapdp',
-           'export_camtrapR', 'export_coco', 'export_folders',
+           'export_camtrapdp', 'export_camtrapR', 'export_coco', 'export_folders',
            'export_megadetector', 'export_timelapse', 'export_yolo',
            'extract_frames', 'extract_reid_embeddings', 'file_management',
            'from_config', 'from_paths', 'general', 'generator', 'get_animals',
