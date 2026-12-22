@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from PIL import Image
 
 from animl import file_management
 from animl.generator import ManifestGenerator
@@ -36,24 +37,47 @@ def test_build_file_manifest_missing_dir_raises(tmp_path: Path):
         file_management.build_file_manifest(tmp_path / "missing", exif=False)
 
 
-def test_build_file_manifest_station_camera_columns(image_dir: Path):
+def test_build_file_manifest_station_deployment_columns(image_dir: Path):
     manifest = file_management.build_file_manifest(
         image_dir,
         exif=False,
         station_depth=1,
-        camera_depth=2,
+        deployment_depth=2,
     )
     assert "station" in manifest.columns
-    assert "camera" in manifest.columns
+    assert "deployment" in manifest.columns
     assert set(manifest["station"].dropna()) == {"station_a", "station_b"}
 
 
-@pytest.mark.parametrize("depth_key", ["station_depth", "camera_depth"])
+@pytest.mark.parametrize("depth_key", ["station_depth", "deployment_depth"])
 def test_build_file_manifest_depth_validation_for_nonrecursive(image_dir: Path, depth_key: str):
     (image_dir / "top.jpg").write_text("x")
     kwargs = {"exif": False, "recursive": False, depth_key: 1}
     with pytest.raises(ValueError):
         file_management.build_file_manifest(image_dir, **kwargs)
+
+
+def _jpeg_with_times(path: Path, modified: str | None, original: str | None) -> None:
+    exif = Image.Exif()
+    if modified is not None:
+        exif[0x0132] = modified  # DateTime
+    if original is not None:
+        exif.get_ifd(0x8769)[0x9003] = original  # DateTimeOriginal, in the Exif sub-IFD
+    Image.new("RGB", (8, 6)).save(path, exif=exif)
+
+
+def test_build_file_manifest_prefers_datetimeoriginal(tmp_path: Path):
+    # an edited image keeps its capture time in DateTimeOriginal while DateTime moves on
+    _jpeg_with_times(tmp_path / "edited.jpg", modified="2026:03:01 09:00:00", original="2025:06:01 12:30:00")
+    manifest = file_management.build_file_manifest(tmp_path, exif=True)
+    assert manifest.iloc[0]["datetime"] == "2025-06-01 12:30:00"
+    assert (manifest.iloc[0]["width"], manifest.iloc[0]["height"]) == (8, 6)
+
+
+def test_build_file_manifest_falls_back_to_datetime(tmp_path: Path):
+    _jpeg_with_times(tmp_path / "old.jpg", modified="2024:01:02 03:04:05", original=None)
+    manifest = file_management.build_file_manifest(tmp_path, exif=True)
+    assert manifest.iloc[0]["datetime"] == "2024-01-02 03:04:05"
 
 
 def test_build_file_manifest_empty_dir_returns_empty_dataframe(tmp_path: Path):
@@ -161,7 +185,7 @@ def test_class_list_to_dict_missing_columns_raises():
         file_management.class_list_to_dict(df)
 
 
-def test_active_times_groups_by_camera(tmp_path: Path):
+def test_active_times_groups_by_deployment(tmp_path: Path):
     p1 = tmp_path / "c1" / "a.jpg"
     p1.parent.mkdir(parents=True)
     p1.write_text("x")
@@ -171,7 +195,7 @@ def test_active_times_groups_by_camera(tmp_path: Path):
         {
             "filepath": [str(p1), str(p2)],
             "datetime": ["2026-01-01 00:00:00", "2026-01-01 00:01:00"],
-            "camera": ["c1", "c1"],
+            "deployment": ["c1", "c1"],
         }
     )
     times = file_management.active_times(manifest)
@@ -184,7 +208,7 @@ def test_active_times_adds_timestamp_when_missing(tmp_path: Path):
     p.parent.mkdir(parents=True)
     p.write_text("x")
     manifest = pd.DataFrame({"filepath": [str(p)]})
-    times = file_management.active_times(manifest, camera_depth=0)
+    times = file_management.active_times(manifest, deployment_depth=0)
     assert len(times) == 1
 
 

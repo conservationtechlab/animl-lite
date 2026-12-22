@@ -28,7 +28,7 @@ def build_file_manifest(image_dir: str,
                         out_file: Optional[str] = None,
                         data_timezone: Optional[str] = None,
                         station_depth: Optional[int] = None,
-                        camera_depth: Optional[int] = None,
+                        deployment_depth: Optional[int] = None,
                         recursive: bool = True,
                         should_cancel: Optional[Callable[[], bool]] = None):
     """
@@ -43,9 +43,9 @@ def build_file_manifest(image_dir: str,
         station_depth (int): depth of station directory from the image_dir root in file path, if applicable.
                              For example, if file paths are in the format "image_dir/station/date/file.jpg",
                              station_depth would be 1 (0 indexed). If None, station column will not be created.
-        camera_depth (int): depth of camera directory from the image_dir root in file path, if applicable.
-                            For example, if file paths are in the format "image_dir/station/camera/date/file.jpg",
-                            camera_depth would be 2 (0 indexed). If None, camera column will not be created.
+        deployment_depth (int): depth of deployment directory from the image_dir root in file path, if applicable.
+                            For example, if file paths are in the format "image_dir/station/deployment/date/file.jpg",
+                            deployment_depth would be 2 (0 indexed). If None, deployment column will not be created.
         recursive (bool): recursively search through all child directories
         should_cancel (callable): called before every file is listed and before its exif data is read; if it
                                   returns True the run stops and animl.streaming.Cancelled is raised with
@@ -88,13 +88,13 @@ def build_file_manifest(image_dir: str,
         files["station"] = files["filepath"].apply(
             lambda x: Path(x).parts[station_depth] if len(Path(x).parts) > station_depth else None)
 
-    if camera_depth is not None:
-        if recursive is False and camera_depth >= 1:
-            raise ValueError("camera_depth must be less than 1 if recursive is False")
+    if deployment_depth is not None:
+        if recursive is False and deployment_depth >= 1:
+            raise ValueError("deployment_depth must be less than 1 if recursive is False")
         root_depth = len(Path(image_dir).parts) - 1
-        camera_depth = root_depth + int(camera_depth)
-        files["camera"] = files["filepath"].apply(
-            lambda x: Path(x).parts[camera_depth] if len(Path(x).parts) > camera_depth else None)
+        deployment_depth = root_depth + int(deployment_depth)
+        files["deployment"] = files["filepath"].apply(
+            lambda x: Path(x).parts[deployment_depth] if len(Path(x).parts) > deployment_depth else None)
 
     invalid = []
 
@@ -112,7 +112,9 @@ def build_file_manifest(image_dir: str,
                         img = PIL.Image.open(row['filepath'])
                         files.loc[i, "width"] = img.size[0]
                         files.loc[i, "height"] = img.size[1]
-                        files.loc[i, "createdate"] = img.getexif().get(0x0132)
+                        exif_data = img.getexif()
+                        # DateTimeOriginal (in the Exif sub-IFD) is when the shot was taken; DateTime changes if the file is edited
+                        files.loc[i, "createdate"] = exif_data.get_ifd(0x8769).get(0x9003) or exif_data.get(0x0132)
                     except PIL.UnidentifiedImageError:
                         print(f"Error processing image file {row['filepath']}")
                         invalid.append(i)
@@ -447,14 +449,14 @@ def class_list_to_dict(class_list: pd.DataFrame,
 
 def active_times(manifest,
                  file_col: str = "filepath",
-                 camera_depth: int = 0,
+                 deployment_depth: int = 0,
                  timestamp_col: str = "datetime") -> pd.DataFrame:
     """
-    Get start and stop dates for each camera folder.
+    Get start and stop dates for each deployment folder.
 
     Args:
         manifest (pd.DataFrame): file manifest dataframe with file paths and timestamps
-        camera_depth (int): directory depth from which to split cameras,
+        deployment_depth (int): directory depth from which to split deployments,
             with 0 being the root of the manifest_dir, defaults to 0
         file_col (str): column in manifest to use for file paths, defaults to "filepath"
         timestamp_col (str): column in manifest to use for timestamps, defaults to "datetime"
@@ -473,13 +475,13 @@ def active_times(manifest,
     if timestamp_col not in manifest.columns:
         manifest[timestamp_col] = manifest[file_col].apply(lambda x: datetime.fromtimestamp(Path(x).stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S'))
 
-    # get camera names if dne
-    if "camera" not in manifest.columns:
+    # get deployment names if dne
+    if "deployment" not in manifest.columns:
         root_depth = len(Path(manifest[file_col].iloc[0]).parts) - 1
-        camera_depth = root_depth + int(camera_depth)
-        manifest["camera"] = manifest[file_col].apply(lambda x: Path(x).parts[camera_depth])
+        deployment_depth = root_depth + int(deployment_depth)
+        manifest["deployment"] = manifest[file_col].apply(lambda x: Path(x).parts[deployment_depth])
 
-    times = manifest.groupby("camera").agg({timestamp_col: ['min', 'max']})
+    times = manifest.groupby("deployment").agg({timestamp_col: ['min', 'max']})
 
     return times
 
