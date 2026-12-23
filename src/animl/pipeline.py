@@ -6,7 +6,7 @@ Automated Pipeline Functions
 import pandas as pd
 
 from animl import (classification, detection, export, file_management, video_processing)
-from animl.utils import visualization
+from animl import visualization
 from animl.utils.general import get_onnx_device
 
 

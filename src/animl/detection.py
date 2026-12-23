@@ -20,7 +20,7 @@ from animl.utils.general import (_normalize_boxes, _xyxy2xywh, _scale_letterbox,
                                  _crop_clarity, _frame_score, _normalize_aspect_mode,
                                  _coerce_weights, ScoreWeights, non_max_suppression,
                                  _laplacian_variance, create_onnx_session)
-from animl.utils.visualization import MD_LABELS
+from animl.visualization import MD_LABELS
 
 
 def load_detector(model_path: str, 

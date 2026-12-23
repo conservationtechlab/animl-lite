@@ -9,7 +9,6 @@ import json
 import logging
 from pathlib import Path, PosixPath
 from datetime import datetime
-from zoneinfo import ZoneInfo
 import pandas as pd
 import numpy as np
 import PIL
@@ -18,12 +17,30 @@ import exiftool
 import yaml
 from typing import Callable, Optional, Union
 
+from animl.utils.datetime import get_timezone, get_modify_date, check_time
+
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.tiff', '.tif', '.ppm'}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".wmv",
                     ".mpg", ".mpeg", ".asf", ".m4v"}
 VALID_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 
 log = logging.getLogger(__name__)
+
+
+# Columns build_file_manifest fills from each file when exif=True
+EMPTY_DETAILS = {"width": None, "height": None,
+                 "duration": None, "frame_rate": None, "codec": None,
+                 "createdate": None, "time_raw": None, "time_source": None}
+
+# Tags exiftool may give a video's length under, in seconds; the container's own figure beats OpenCV's estimate
+VIDEO_DURATION_TAGS = ("QuickTime:Duration", "RIFF:Duration", "Composite:Duration")
+
+# Tags for the frame rate and the codec as the file names it; OpenCV reports its decoder's code instead (FMP4 for mp4v)
+VIDEO_FRAME_RATE_TAGS = ("QuickTime:VideoFrameRate", "RIFF:VideoFrameRate")
+VIDEO_CODEC_TAGS = ("QuickTime:CompressorID", "RIFF:VideoCodec")
+
+# Tags holding a video's capture time, best first, with the source each is reported as
+VIDEO_TIME_TAGS = (("QuickTime:CreateDate", "quicktime"), ("EXIF:DateTimeOriginal", "exif"))
 
 
 def build_file_manifest(image_dir: str,
@@ -76,7 +93,7 @@ def build_file_manifest(image_dir: str,
     skipped = []
     if check_file(out_file, output_type="Manifest"):
         files = load_data(out_file)
-        return (files, _skipped_frame(skipped)) if return_skipped else files
+        return (files, pd.DataFrame(skipped, columns=["filepath", "error"])) if return_skipped else files
     if not image_dir.is_dir():
         raise FileNotFoundError(f"The given directory: {image_dir}, does not exist.")
 
@@ -99,7 +116,7 @@ def build_file_manifest(image_dir: str,
 
     # no files found, return empty dataframe
     if not files:
-        return (pd.DataFrame(), _skipped_frame(skipped)) if return_skipped else pd.DataFrame()
+        return (pd.DataFrame(), pd.DataFrame(skipped, columns=["filepath", "error"])) if return_skipped else pd.DataFrame()
 
     files = pd.DataFrame(files, columns=["filepath"])
     files["filename"] = files["filepath"].apply(lambda x: Path(x).name)
@@ -136,9 +153,31 @@ def build_file_manifest(image_dir: str,
                     raise Cancelled()
                 try:
                     if extension in IMAGE_EXTENSIONS:
-                        detail = _image_details(filepath)
+                        with PIL.Image.open(filepath) as img:
+                            exif_data = img.getexif()
+                            # DateTimeOriginal (in the Exif sub-IFD) is when the shot was taken; DateTime changes if the file is edited
+                            taken = exif_data.get_ifd(0x8769).get(0x9003) or exif_data.get(0x0132)
+                            detail = {**EMPTY_DETAILS, "width": img.size[0], "height": img.size[1],
+                                      "createdate": taken, "time_raw": taken, "time_source": "exif" if taken else None}
                     else:
-                        detail = _video_details(filepath)
+                        vid = cv2.VideoCapture(filepath)
+                        try:
+                            # opening it also checks the video is readable at all
+                            if not vid.isOpened():
+                                raise ValueError("OpenCV could not open the video")
+                            frame_rate = vid.get(cv2.CAP_PROP_FPS)
+                            frame_count = vid.get(cv2.CAP_PROP_FRAME_COUNT)
+                            fourcc = int(vid.get(cv2.CAP_PROP_FOURCC))
+                            # four characters packed into an int, e.g. "avc1"; 0 when OpenCV doesn't know
+                            codec = "".join(chr((fourcc >> 8 * j) & 0xFF) for j in range(4)).strip("\x00 ") or None
+                            detail = {**EMPTY_DETAILS,
+                                      "width": int(vid.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                                      "height": int(vid.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                                      # OpenCV's frame count is an estimate for some containers; exiftool's replaces it
+                                      "duration": frame_count / frame_rate if frame_rate > 0 and frame_count > 0 else None,
+                                      "frame_rate": frame_rate if frame_rate > 0 else None, "codec": codec}
+                        finally:
+                            vid.release()
                 except Exception as e:
                     log.warning("Skipping %s: %s", filepath, e)
                     skipped.append((filepath, str(e)))
@@ -150,7 +189,24 @@ def build_file_manifest(image_dir: str,
                     try:
                         if et is None:
                             et = exiftool.ExifToolHelper(executable=exiftool_path)
-                        _add_exiftool_details(detail, et.get_metadata(filepath)[0])
+                        # grouped, numeric tags (pyexiftool's -G -n)
+                        metadata = et.get_metadata(filepath)[0]
+                        for tag, source in VIDEO_TIME_TAGS:
+                            if metadata.get(tag):
+                                detail.update(createdate=str(metadata[tag]), time_raw=str(metadata[tag]),
+                                              time_source=source)
+                                break
+                        # the file's own duration and frame rate beat OpenCV's estimates
+                        for column, tags in (("duration", VIDEO_DURATION_TAGS), ("frame_rate", VIDEO_FRAME_RATE_TAGS)):
+                            for tag in tags:
+                                if isinstance(metadata.get(tag), (int, float)) and metadata[tag] > 0:
+                                    detail[column] = float(metadata[tag])
+                                    break
+                        # get codec
+                        for tag in VIDEO_CODEC_TAGS:
+                            if isinstance(metadata.get(tag), str) and metadata[tag].strip():
+                                detail["codec"] = metadata[tag].strip()
+                                break
                     except Exception:
                         # exiftool missing: say so once, not for every video
                         if et is None or not et.running:
@@ -167,45 +223,12 @@ def build_file_manifest(image_dir: str,
         details = pd.DataFrame(details, index=files.index, columns=list(EMPTY_DETAILS))
         files = pd.concat([files, details], axis=1)
 
-        # determine local timezone for conversion
-        local_tz = datetime.now().astimezone().tzinfo
-        if data_timezone is not None:
-            try:
-                data_tz = ZoneInfo(data_timezone)
-            except Exception as e:
-                log.warning("Error with timezone: %s. Defaulting to local timezone.", e)
-                data_tz = local_tz
-        else:
-            data_tz = local_tz
-
-        # get filemodifydate as backup (videos, etc)
-        def get_modify_date(x):
-            local = datetime.fromtimestamp(Path(x).stat().st_mtime, tz=local_tz)
-            adjusted = local.astimezone(data_tz)
-            return adjusted.strftime('%Y-%m-%d %H:%M:%S')
-
-        # function to convert multiple string formats to desired format, returns None if not recognized
-        def check_time(timestamp, tzinfo=data_tz):
-            input_formats = ['%Y:%m:%d %H:%M:%S', "%d-%m-%Y %H:%M", "%Y/%m/%d %H:%M:%S"]
-            desired_format = '%Y-%m-%d %H:%M:%S'
-            try:
-                timestamp = datetime.strptime(timestamp, desired_format).replace(tzinfo=tzinfo)
-                return timestamp.strftime(desired_format)
-            except ValueError:
-                pass
-            # Try other input formats
-            for fmt in input_formats:
-                try:
-                    newtimestamp = datetime.strptime(timestamp, fmt).replace(tzinfo=tzinfo)
-                    return newtimestamp.strftime(desired_format)
-                except ValueError:
-                    continue
-            # timestamp not recognized
-            return None
+        # file dates are given in the timezone the cameras were set to
+        data_tz = get_timezone(data_timezone)
 
         # files dropped below as invalid have no path to stat
         readable = ~files.index.isin(invalid)
-        files.loc[readable, "filemodifydate"] = files.loc[readable, "filepath"].apply(get_modify_date)
+        files.loc[readable, "filemodifydate"] = files.loc[readable, "filepath"].apply(get_modify_date, data_tz=data_tz)
         # a true instant, unlike the device times, so callers needn't stat the file again
         files.loc[readable, "filemodified_utc"] = pd.to_datetime(
             files.loc[readable, "filepath"].apply(lambda x: Path(x).stat().st_mtime), unit="s", utc=True)
@@ -224,113 +247,7 @@ def build_file_manifest(image_dir: str,
     if out_file:
         save_data(files, out_file)
 
-    return (files, _skipped_frame(skipped)) if return_skipped else files
-
-
-# Columns build_file_manifest fills from each file when exif=True
-EMPTY_DETAILS = {"width": None, "height": None, "duration": None, "frame_rate": None, "codec": None,
-                 "createdate": None, "time_raw": None, "time_source": None}
-
-# Tags exiftool may give a video's length under, in seconds; the container's own figure beats OpenCV's estimate
-VIDEO_DURATION_TAGS = ("QuickTime:Duration", "RIFF:Duration", "Composite:Duration")
-
-# Tags for the frame rate and the codec as the file names it; OpenCV reports its decoder's code instead (FMP4 for mp4v)
-VIDEO_FRAME_RATE_TAGS = ("QuickTime:VideoFrameRate", "RIFF:VideoFrameRate")
-VIDEO_CODEC_TAGS = ("QuickTime:CompressorID", "RIFF:VideoCodec")
-
-# Tags holding a video's capture time, best first, with the source each is reported as
-VIDEO_TIME_TAGS = (("QuickTime:CreateDate", "quicktime"), ("EXIF:DateTimeOriginal", "exif"))
-
-
-def _image_details(filepath: str) -> dict:
-    """
-    Read an image's size and device time.
-
-    Args:
-        filepath (str): the image
-
-    Returns:
-        detail (dict): the EMPTY_DETAILS columns for it
-
-    Raises:
-        OSError, PIL.UnidentifiedImageError: if the file isn't a readable image
-    """
-    with PIL.Image.open(filepath) as img:
-        exif_data = img.getexif()
-        # DateTimeOriginal (in the Exif sub-IFD) is when the shot was taken; DateTime changes if the file is edited
-        taken = exif_data.get_ifd(0x8769).get(0x9003) or exif_data.get(0x0132)
-        return {**EMPTY_DETAILS, "width": img.size[0], "height": img.size[1],
-                "createdate": taken, "time_raw": taken, "time_source": "exif" if taken else None}
-
-
-def _video_details(filepath: str) -> dict:
-    """
-    Read a video's size, length, frame rate and codec with OpenCV, which also checks it can be opened.
-
-    Args:
-        filepath (str): the video
-
-    Returns:
-        detail (dict): the EMPTY_DETAILS columns for it, without a time (exiftool adds that)
-
-    Raises:
-        ValueError: if OpenCV can't open it
-    """
-    vid = cv2.VideoCapture(filepath)
-    try:
-        if not vid.isOpened():
-            raise ValueError("OpenCV could not open the video")
-        frame_rate = vid.get(cv2.CAP_PROP_FPS)
-        frame_count = vid.get(cv2.CAP_PROP_FRAME_COUNT)
-        fourcc = int(vid.get(cv2.CAP_PROP_FOURCC))
-        # four characters packed into an int, e.g. "avc1"; 0 when OpenCV doesn't know
-        codec = "".join(chr((fourcc >> 8 * i) & 0xFF) for i in range(4)).strip("\x00 ") or None
-        return {**EMPTY_DETAILS,
-                "width": int(vid.get(cv2.CAP_PROP_FRAME_WIDTH)), "height": int(vid.get(cv2.CAP_PROP_FRAME_HEIGHT)),
-                # OpenCV's frame count is an estimate for some containers; exiftool's duration replaces it if read
-                "duration": frame_count / frame_rate if frame_rate > 0 and frame_count > 0 else None,
-                "frame_rate": frame_rate if frame_rate > 0 else None, "codec": codec}
-    finally:
-        vid.release()
-
-
-def _add_exiftool_details(detail: dict, metadata: dict) -> None:
-    """
-    Add a video's capture time, and its duration, frame rate and codec as the file states them, from exiftool.
-
-    Args:
-        detail (dict): the video's details from _video_details, changed in place
-        metadata (dict): exiftool's tags for it, grouped and numeric (pyexiftool's -G -n)
-
-    Returns:
-        None
-    """
-    for tag, source in VIDEO_TIME_TAGS:
-        if metadata.get(tag):
-            detail.update(createdate=str(metadata[tag]), time_raw=str(metadata[tag]), time_source=source)
-            break
-    for column, tags in (("duration", VIDEO_DURATION_TAGS), ("frame_rate", VIDEO_FRAME_RATE_TAGS)):
-        for tag in tags:
-            if isinstance(metadata.get(tag), (int, float)) and metadata[tag] > 0:
-                detail[column] = float(metadata[tag])
-                break
-    for tag in VIDEO_CODEC_TAGS:
-        if isinstance(metadata.get(tag), str) and metadata[tag].strip():
-            detail["codec"] = metadata[tag].strip()
-            break
-
-
-def _skipped_frame(skipped: list) -> pd.DataFrame:
-    """
-    Make the table of files build_file_manifest couldn't read.
-
-    Args:
-        skipped (list): (filepath, error) pairs
-
-    Returns:
-        skipped (pd.DataFrame): columns filepath and error
-    """
-    return pd.DataFrame(skipped, columns=["filepath", "error"])
+    return (files, pd.DataFrame(skipped, columns=["filepath", "error"])) if return_skipped else files
 
 
 class WorkingDirectory():

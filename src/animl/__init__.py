@@ -10,6 +10,7 @@ from animl import reid
 from animl import streaming
 from animl import utils
 from animl import video_processing
+from animl import visualization
 
 from animl.classification import (classify, load_class_list, load_classifier,
                                   sequence_classification,
@@ -37,17 +38,17 @@ from animl.reid import (MEGADESCRIPTOR_L_NORMALIZE, MEGADESCRIPTOR_L_SIZE,
                         compute_distance_matrix, cosine_distance,
                         euclidean_squared_distance, extract_reid_embeddings,
                         load_reid, remove_diagonal,)
-from animl.utils import (MD_COLORS, MD_LABELS, animlr, check_exiftool,
-                         check_onnx_cuda, general, get_onnx_device,
-                         get_version, non_max_suppression,
-                         plot_all_bounding_boxes, plot_box, softmax,
-                         visualization,)
+from animl.utils import (animlr, check_exiftool, check_onnx_cuda, general,
+                         get_onnx_device, get_version, non_max_suppression,
+                         softmax,)
 from animl.streaming import (Cancelled, ClassificationBatchResult, DetectionBatchResult,
                              EmbeddingBatchResult, Progress, classify_batch, classify_batches,
                              detect_batch, detect_batches, embed_batch, embed_batches,
                              iter_manifest_batches,)
 from animl.video_processing import (extract_frames, get_frame_as_image, get_images,
                                     get_videos,)
+from animl.visualization import (MD_COLORS, MD_LABELS, plot_all_bounding_boxes,
+                                 plot_box,)
 
 __all__ = ['Cancelled', 'ClassificationBatchResult', 'DetectionBatchResult',
            'EmbeddingBatchResult', 'Progress', 'classify_batch', 'classify_batches',
