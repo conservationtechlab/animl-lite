@@ -213,6 +213,22 @@ def test_get_frame_as_image_returns_rgb(tmp_path):
     assert image.shape == (24, 32, 3)
 
 
+def test_get_frame_as_image_takes_a_path(tmp_path):
+    path = Path(_video(tmp_path / "clip.mp4", 5))
+    assert video_processing.get_frame_as_image(path, frame=0).shape == (24, 32, 3)
+
+
+def test_get_frame_as_image_past_the_end_raises(tmp_path):
+    path = _video(tmp_path / "clip.mp4", 5)
+    with pytest.raises(ValueError, match="couldn't read frame 50"):
+        video_processing.get_frame_as_image(path, frame=50)
+
+
+def test_get_frame_as_image_missing_file_raises(tmp_path):
+    with pytest.raises(ValueError, match="couldn't open video"):
+        video_processing.get_frame_as_image(tmp_path / "missing.mp4")
+
+
 def _slow_count_frames(filepath, frames=5, fps=None, quiet=False):
     time.sleep(0.5)
     return [[str(filepath), 0]]
