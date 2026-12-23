@@ -22,6 +22,14 @@ from animl.utils.general import (_normalize_boxes, _xyxy2xywh, _scale_letterbox,
                                  _laplacian_variance, create_onnx_session)
 from animl.visualization import MD_LABELS
 
+# Raw [batch, anchors, 5 + n_classes] output, which gets NMS with IoU 0.45
+MEGADETECTOR_V5_TYPES = {"megadetector_v5", "megadetector_v5a", "megadetector_v5b"}
+# Raw [batch, 4 + n_classes, anchors] output from YOLOv8+ exports; "megadetector" means v1000, the current release
+YOLO_TYPES = {"megadetector", "megadetector_v1000", "yolo"}
+# MegaDetector categories start at 0 in the model and at 1 (animal) in MD_LABELS, where 0 is empty
+MD_MODELS = MEGADETECTOR_V5_TYPES | {"megadetector", "megadetector_v1000"}
+DETECTOR_TYPES = sorted(MEGADETECTOR_V5_TYPES | YOLO_TYPES)
+
 
 def load_detector(model_path: str, 
                   model_type: str = "megadetector_v1000",
@@ -32,7 +40,10 @@ def load_detector(model_path: str,
 
     Args:
         model_path (str): path to model file
-        model_type (str): type of model expected ["megadetector_v1000", "megadetector_v5", "yolo", "miewid"]
+        model_type (str): type of model expected, one of DETECTOR_TYPES: "megadetector_v1000" (or "megadetector"),
+                          "megadetector_v5" (or "megadetector_v5a", "megadetector_v5b"), or "yolo" for other YOLOv8+
+                          exports. It decides how the raw output gets non-max suppression, so export the model
+                          without NMS built in
         device (str): specify to run on cpu or gpu
         quiet (bool): if True, suppresses output messages
 
@@ -220,10 +231,9 @@ def _convert_detections(predictions: list,
                         aspect_mode: Optional[str] = None,
                         score_weights: Optional[ScoreWeights] = None) -> pd.DataFrame:
     # Converts output into nested list with categories, conf, and bboxes in expected format for parsing function.
-    # Supports YOLOv5/MDv5, YOLOv6+, and ONNX models with either relative or absolute bounding box outputs.
+    # Takes the raw output of MegaDetector v5 or v1000 and other YOLOv8+ ONNX exports, and runs non-max suppression.
     # If letterbox=True, rescales bboxes back to original image size.
-
-    MD_MODELS = ["megadetector", "megadetector_v1000", "megadetector_v5", "megadetector_v5a", "megadetector_v5b"]
+    # Raises ValueError for an unknown model_type, or output shaped like a file exported with NMS built in.
 
     # unpack batch dataloader output
     image_tensors = batch_from_dataloader[0]
@@ -242,23 +252,36 @@ def _convert_detections(predictions: list,
 
     results = []
 
-    # Run non-max suppression for MegaDetector models to filter overlapping detections
-    if model_type in ["megadetector_v5", "megadetector_v5a", "megadetector_v5b"]:
+    # Run non-max suppression on the raw output, giving [n, 6] absolute xyxy, conf, class per image
+    if model_type in MEGADETECTOR_V5_TYPES:
+        # raw output is [batch, anchors, 5 + n_classes]; an export with NMS built in can give flat
+        # scores/labels/boxes outputs with no image index
+        if predictions.ndim != 3:
+            raise ValueError(f"{model_type} output has shape {predictions.shape}, expected "
+                             "[batch, anchors, 5 + n_classes]. This looks like a file exported with NMS "
+                             "built in, which animl cannot split by image. Re-export the model without NMS.")
+        # v1000's layout has the anchors last, so a v1000 file given as v5 lands here
+        if predictions.shape[1] <= predictions.shape[2]:
+            raise ValueError(f"{model_type} output has shape {predictions.shape}, expected "
+                             "[batch, anchors, 5 + n_classes]. Check the detector model type.")
         predictions = non_max_suppression(predictions, conf_thres=confidence_threshold, iou_thres=0.45)
-    elif model_type == "megadetector_v1000":
-        # raw output is [batch, 4 + n_classes, anchors]; the old export with NMS
-        # built in gives [batch, 300, 6] and only fills the first image of a batch
-        if predictions.shape[1] >= predictions.shape[2]:
-            raise ValueError(f"MegaDetector v1000 output has shape {predictions.shape}, which looks like a file "
+    elif model_type in YOLO_TYPES:
+        # raw output is [batch, 4 + n_classes, anchors]; the old export with NMS built in gives
+        # [batch, 300, 6] and only fills the first image of a batch, or flat outputs with no batch axis
+        if predictions.ndim != 3 or predictions.shape[1] >= predictions.shape[2]:
+            raise ValueError(f"{model_type} output has shape {predictions.shape}, which looks like a file "
                              "exported with NMS built in. That export only returns detections for the first "
                              "image of each batch. Re-export the model with nms=False.")
         # reshape to the v5 layout [batch, anchors, 5 + n_classes] with an objectness of 1,
         # so non_max_suppression's class score (objectness * class) is the v1000 class score.
-        # IoU 0.7 is the value sorrel was trained and validated with
+        # IoU 0.7 is the value sorrel was trained and validated with, and the YOLOv8+ default
         predictions = predictions.transpose(0, 2, 1)
         objectness = np.ones(predictions.shape[:2] + (1,), predictions.dtype)
         predictions = np.concatenate([predictions[..., :4], objectness, predictions[..., 4:]], axis=2)
         predictions = non_max_suppression(predictions, conf_thres=confidence_threshold, iou_thres=0.7)
+    else:
+        # Before this check, an unknown type passed raw output through as if it were finished boxes
+        raise ValueError(f"Unsupported detector model type '{model_type}'. Expected one of {DETECTOR_TYPES}.")
 
     for i, pred in enumerate(predictions):
 

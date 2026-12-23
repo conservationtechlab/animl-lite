@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from animl.detection import _convert_detections
+from raw_detections import v1000_raw  # tests/ is on the import path
 from animl.utils.general import (
     ASPECT_MODES,
     DEFAULT_SCORE_WEIGHTS,
@@ -233,7 +234,7 @@ def test_string_none_is_still_accepted():
 def _batch(height=1080, width=1920, size=64):
     rng = np.random.default_rng(1)
     tensor = rng.random((1, 3, size, size)).astype(np.float32)
-    pred = [np.array([[8, 16, 40, 32, 0.9, 0]], dtype=np.float32)]  # absolute x1,y1,x2,y2,conf,class
+    pred = v1000_raw([[8, 16, 40, 32, 0.9, 0]])[np.newaxis]  # one box: absolute x1,y1,x2,y2,conf,class
     batch = (tensor, ["vid.mp4"], [0], np.array([[height, width]]))
     return pred, batch
 

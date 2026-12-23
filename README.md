@@ -154,3 +154,54 @@ animl.export_megadetector(manifest, out_file ="final_result.json", detector = 'M
 ```python
 manifest = animl.export_folders(manifest, out_dir=working_dir.linkdir, out_file=working_dir.results)
 ```
+
+### Detector model types
+
+`load_detector()` needs the model's type, which decides how its raw output gets non-max suppression (NMS).
+animl runs NMS itself, so ONNX detectors must be exported **without NMS built in**; exports that include it
+are rejected with a `ValueError`.
+
+| `model_type` | Model | Raw output |
+| --- | --- | --- |
+| `"megadetector_v1000"` or `"megadetector"` | MegaDetector v1000 (e.g. sorrel) | `[batch, 4 + n_classes, anchors]` |
+| `"megadetector_v5"`, `"megadetector_v5a"`, `"megadetector_v5b"` | MegaDetector v5 | `[batch, anchors, 5 + n_classes]` |
+| `"yolo"` | other YOLOv8+ detectors | `[batch, 4 + n_classes, anchors]` |
+
+MegaDetector categories are shifted up by one to match `MD_LABELS`, where 0 is empty; `"yolo"` keeps the
+model's own class numbers.
+
+### MegaDetector v5 as ONNX
+
+MegaDetector v5 is released as a PyTorch `.pt` file. animl-lite doesn't include PyTorch, so export it in an
+environment with [animl-py](https://github.com/conservationtechlab/animl-py) installed, returning the raw output:
+
+   ```python
+   import torch
+   import animl  # animl-py
+
+   model = animl.load_detector('models/md_v5a.0.0.pt', model_type='mdv5', device='cpu')
+
+
+   class RawOutput(torch.nn.Module):
+       def __init__(self, detector):
+           super().__init__()
+           self.detector = detector
+
+       def forward(self, images):
+           # raw [batch, anchors, 5 + n_classes] output, before NMS
+           return self.detector(images)[0]
+
+
+   with torch.no_grad():
+       torch.onnx.export(RawOutput(model).eval(), torch.zeros(1, 3, 1280, 1280), 'models/md_v5a.0.0.onnx',
+                         input_names=['images'], output_names=['output'],
+                         dynamic_axes={'images': {0: 'batch'}, 'output': {0: 'batch'}},
+                         opset_version=17, dynamo=False)
+   ```
+
+The input size is fixed at 1280x1280 (`animl.MEGADETECTORv5_SIZE`) and the batch size can vary. Load it in
+animl-lite as type `"megadetector_v5"`:
+
+   ```python
+   detector = animl.load_detector('models/md_v5a.0.0.onnx', model_type="megadetector_v5", device='cuda:0')
+   ```
