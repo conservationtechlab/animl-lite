@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
+import cv2
+import numpy as np
 import pandas as pd
 import pytest
 from PIL import Image
@@ -78,6 +81,29 @@ def test_build_file_manifest_falls_back_to_datetime(tmp_path: Path):
     _jpeg_with_times(tmp_path / "old.jpg", modified="2024:01:02 03:04:05", original=None)
     manifest = file_management.build_file_manifest(tmp_path, exif=True)
     assert manifest.iloc[0]["datetime"] == "2024-01-02 03:04:05"
+
+
+def _write_video(path: Path) -> None:
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
+    for _ in range(3):
+        writer.write(np.zeros((16, 16, 3), dtype=np.uint8))
+    writer.release()
+
+
+def test_build_file_manifest_uses_the_given_exiftool(tmp_path: Path, capsys):
+    # a wrong path is tried, so the video falls back to its file date and the path is named in the message
+    _write_video(tmp_path / "clip.mp4")
+    missing = str(tmp_path / "no-such-exiftool.exe")
+    manifest = file_management.build_file_manifest(tmp_path, exif=True, exiftool_path=missing)
+    assert "no-such-exiftool" in capsys.readouterr().out
+    assert manifest.iloc[0]["datetime"] == manifest.iloc[0]["filemodifydate"]
+
+
+@pytest.mark.skipif(shutil.which("exiftool") is None, reason="exiftool is not installed")
+def test_build_file_manifest_runs_exiftool_from_its_path(tmp_path: Path, capsys):
+    _write_video(tmp_path / "clip.mp4")
+    file_management.build_file_manifest(tmp_path, exif=True, exiftool_path=shutil.which("exiftool"))
+    assert "pyexiftool failed" not in capsys.readouterr().out
 
 
 def test_build_file_manifest_empty_dir_returns_empty_dataframe(tmp_path: Path):

@@ -160,7 +160,8 @@ def from_config(config: str):
                                                 out_file=working_dir.filemanifest,
                                                 data_timezone=cfg.get('data_timezone', None),
                                                 station_depth=cfg.get('station_depth', None),
-                                                deployment_depth=cfg.get('deployment_depth', None))
+                                                deployment_depth=cfg.get('deployment_depth', None),
+                                                exiftool_path=cfg.get('exiftool_path', None))
     print(f"Found {len(files)} files.")
 
     # split out videos

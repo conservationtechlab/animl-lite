@@ -122,6 +122,10 @@ def test_cuda_usable_false_on_cpu_only_build(monkeypatch):
 def test_check_exiftool_success(monkeypatch):
     class OkExif:
         version = "12.0"
+        executables = []
+
+        def __init__(self, executable=None):
+            OkExif.executables.append(executable)
 
         def __enter__(self):
             return self
@@ -131,10 +135,16 @@ def test_check_exiftool_success(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "exiftool", types.SimpleNamespace(ExifToolHelper=OkExif))
     assert animlr.check_exiftool() == "12.0"
+    # a bundled copy is passed through; None lets pyexiftool look on PATH
+    assert animlr.check_exiftool(exiftool_path="tools/exiftool.exe") == "12.0"
+    assert OkExif.executables == [None, "tools/exiftool.exe"]
 
 
 def test_check_exiftool_failure(monkeypatch):
     class BadExif:
+        def __init__(self, executable=None):
+            pass
+
         def __enter__(self):
             raise RuntimeError("boom")
 

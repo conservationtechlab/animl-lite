@@ -30,7 +30,8 @@ def build_file_manifest(image_dir: str,
                         station_depth: Optional[int] = None,
                         deployment_depth: Optional[int] = None,
                         recursive: bool = True,
-                        should_cancel: Optional[Callable[[], bool]] = None):
+                        should_cancel: Optional[Callable[[], bool]] = None,
+                        exiftool_path: Optional[str] = None):
     """
     Find Image/Video Files and Gather exif Data.
 
@@ -50,6 +51,8 @@ def build_file_manifest(image_dir: str,
         should_cancel (callable): called before every file is listed and before its exif data is read; if it
                                   returns True the run stops and animl.streaming.Cancelled is raised with
                                   partial=None. Nothing is written to out_file for a cancelled run
+        exiftool_path (str): the exiftool program used to read video capture times, e.g. a copy bundled with
+                             an app; if None, exiftool is looked up on PATH
 
     Returns:
         files (pd.DataFrame): list of files with or without file modify dates
@@ -137,7 +140,7 @@ def build_file_manifest(image_dir: str,
                     if not exiftool_failed:
                         try:
                             if et is None:
-                                et = exiftool.ExifToolHelper()
+                                et = exiftool.ExifToolHelper(executable=exiftool_path)
                             metadata = et.get_metadata(row['filepath'])[0]
                             if "QuickTime:CreateDate" in metadata:
                                 files.loc[i, "createdate"] = metadata["QuickTime:CreateDate"]
@@ -147,7 +150,7 @@ def build_file_manifest(image_dir: str,
                             # exiftool missing: say so once, not for every video
                             if et is None or not et.running:
                                 exiftool_failed = True
-                                print("pyexiftool failed, is exiftool installed and in PATH? \n",
+                                print(f"pyexiftool failed, is exiftool installed and in PATH (or at exiftool_path={exiftool_path!r})? \n",
                                       "createdate cannot be determined for videos, falling back to filemodifydate.")
                             else:
                                 print(f"exiftool could not read {row['filepath']}, falling back to filemodifydate.")
