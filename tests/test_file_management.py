@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import logging
+import os
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
 import cv2
@@ -83,6 +86,82 @@ def test_build_file_manifest_falls_back_to_datetime(tmp_path: Path):
     assert manifest.iloc[0]["datetime"] == "2024-01-02 03:04:05"
 
 
+def test_build_file_manifest_keeps_the_raw_time_and_its_source(tmp_path: Path):
+    _jpeg_with_times(tmp_path / "a.jpg", modified=None, original="2025:06:01 12:30:00")
+    row = file_management.build_file_manifest(tmp_path, exif=True).iloc[0]
+    assert row["time_raw"] == "2025:06:01 12:30:00"
+    assert row["time_source"] == "exif"
+    assert row["createdate"] == "2025-06-01 12:30:00"
+
+
+def test_build_file_manifest_without_a_time_uses_the_file_date(tmp_path: Path):
+    _jpeg_with_times(tmp_path / "a.jpg", modified=None, original=None)
+    modified = datetime(2024, 3, 1, 8, 0, tzinfo=timezone.utc)
+    os.utime(tmp_path / "a.jpg", (modified.timestamp(), modified.timestamp()))
+    row = file_management.build_file_manifest(tmp_path, exif=True, data_timezone="Africa/Nairobi").iloc[0]
+    assert row["time_source"] == "file_modified"
+    assert pd.isna(row["time_raw"]) and pd.isna(row["createdate"])
+    assert row["filemodified_utc"] == pd.Timestamp(modified)
+    # the older string column stays in data_timezone, three hours ahead of UTC
+    assert row["filemodifydate"] == "2024-03-01 11:00:00"
+    assert row["datetime"] == row["filemodifydate"]
+
+
+def test_build_file_manifest_unreadable_time_counts_as_none(tmp_path: Path):
+    _jpeg_with_times(tmp_path / "a.jpg", modified=None, original="0000:00:00 00:00:00")
+    row = file_management.build_file_manifest(tmp_path, exif=True).iloc[0]
+    assert row["time_source"] == "file_modified"
+    assert pd.isna(row["time_raw"])
+
+
+def test_build_file_manifest_skips_macos_metadata_files(tmp_path: Path):
+    _jpeg_with_times(tmp_path / "a.jpg", modified=None, original=None)
+    (tmp_path / "._a.jpg").write_bytes(b"\x00\x05\x16\x07")
+    manifest, skipped = file_management.build_file_manifest(tmp_path, exif=True, return_skipped=True)
+    assert manifest["filename"].tolist() == ["a.jpg"]
+    # not an error worth reporting
+    assert skipped.empty
+
+
+def test_build_file_manifest_reports_skipped_files(tmp_path: Path, caplog):
+    _jpeg_with_times(tmp_path / "good.jpg", modified=None, original=None)
+    (tmp_path / "broken.jpg").write_bytes(b"not an image")
+    with caplog.at_level(logging.WARNING, logger="animl.file_management"):
+        manifest, skipped = file_management.build_file_manifest(tmp_path, exif=True, return_skipped=True)
+    assert manifest["filename"].tolist() == ["good.jpg"]
+    assert skipped["filepath"].tolist() == [str(tmp_path / "broken.jpg")]
+    assert skipped.iloc[0]["error"]
+    assert "broken.jpg" in caplog.text
+
+
+def test_build_file_manifest_returns_only_the_manifest_by_default(tmp_path: Path):
+    (tmp_path / "broken.jpg").write_bytes(b"not an image")
+    assert isinstance(file_management.build_file_manifest(tmp_path, exif=True), pd.DataFrame)
+
+
+def test_build_file_manifest_reads_video_details(tmp_path: Path):
+    from unittest.mock import patch
+
+    _write_video(tmp_path / "clip.mp4")
+    metadata = {"QuickTime:CreateDate": "2024:01:02 03:04:05", "QuickTime:Duration": 12.5,
+                "QuickTime:VideoFrameRate": 30, "QuickTime:CompressorID": "avc1"}
+    with patch("animl.file_management.exiftool.ExifToolHelper") as helper:
+        helper.return_value.get_metadata.return_value = [metadata]
+        helper.return_value.running = True
+        row = file_management.build_file_manifest(tmp_path, exif=True).iloc[0]
+    assert (row["width"], row["height"]) == (16, 16)
+    # what the file states beats OpenCV's estimates
+    assert (row["duration"], row["frame_rate"], row["codec"]) == (12.5, 30, "avc1")
+    assert (row["time_raw"], row["time_source"]) == ("2024:01:02 03:04:05", "quicktime")
+    assert row["createdate"] == "2024-01-02 03:04:05"
+
+
+def test_build_file_manifest_images_have_no_video_details(tmp_path: Path):
+    _jpeg_with_times(tmp_path / "a.jpg", modified=None, original=None)
+    row = file_management.build_file_manifest(tmp_path, exif=True).iloc[0]
+    assert pd.isna(row["duration"]) and pd.isna(row["frame_rate"]) and pd.isna(row["codec"])
+
+
 def _write_video(path: Path) -> None:
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 5, (16, 16))
     for _ in range(3):
@@ -90,20 +169,26 @@ def _write_video(path: Path) -> None:
     writer.release()
 
 
-def test_build_file_manifest_uses_the_given_exiftool(tmp_path: Path, capsys):
+def test_build_file_manifest_uses_the_given_exiftool(tmp_path: Path, caplog):
     # a wrong path is tried, so the video falls back to its file date and the path is named in the message
     _write_video(tmp_path / "clip.mp4")
     missing = str(tmp_path / "no-such-exiftool.exe")
-    manifest = file_management.build_file_manifest(tmp_path, exif=True, exiftool_path=missing)
-    assert "no-such-exiftool" in capsys.readouterr().out
+    with caplog.at_level(logging.WARNING, logger="animl.file_management"):
+        manifest = file_management.build_file_manifest(tmp_path, exif=True, exiftool_path=missing)
+    assert "no-such-exiftool" in caplog.text
+    assert manifest.iloc[0]["time_source"] == "file_modified"
     assert manifest.iloc[0]["datetime"] == manifest.iloc[0]["filemodifydate"]
 
 
 @pytest.mark.skipif(shutil.which("exiftool") is None, reason="exiftool is not installed")
-def test_build_file_manifest_runs_exiftool_from_its_path(tmp_path: Path, capsys):
+def test_build_file_manifest_runs_exiftool_from_its_path(tmp_path: Path, caplog):
     _write_video(tmp_path / "clip.mp4")
-    file_management.build_file_manifest(tmp_path, exif=True, exiftool_path=shutil.which("exiftool"))
-    assert "pyexiftool failed" not in capsys.readouterr().out
+    with caplog.at_level(logging.WARNING, logger="animl.file_management"):
+        manifest = file_management.build_file_manifest(tmp_path, exif=True, exiftool_path=shutil.which("exiftool"))
+    assert "exiftool" not in caplog.text
+    # OpenCV writes a zero QuickTime date, which counts as no time rather than year 0
+    assert manifest.iloc[0]["time_source"] == "file_modified"
+    assert manifest.iloc[0]["duration"] == pytest.approx(0.6, abs=0.05)
 
 
 def test_build_file_manifest_empty_dir_returns_empty_dataframe(tmp_path: Path):
@@ -406,15 +491,19 @@ def test_build_file_manifest_videos_share_one_exiftool_process(tmp_path: Path):
     assert (result["createdate"] == "2024-01-02 03:04:05").all()
 
 
-def test_build_file_manifest_missing_exiftool_warns_once(tmp_path: Path, capsys):
+def test_build_file_manifest_missing_exiftool_warns_once(tmp_path: Path, caplog):
     from unittest.mock import patch
 
     _write_videos(tmp_path, ["v1.mp4", "v2.mp4"])
     with patch("animl.file_management.exiftool.ExifToolHelper", side_effect=FileNotFoundError("exiftool")) as helper:
-        result = file_management.build_file_manifest(str(tmp_path), exif=True)
+        with caplog.at_level(logging.WARNING, logger="animl.file_management"):
+            result = file_management.build_file_manifest(str(tmp_path), exif=True)
     helper.assert_called_once()
-    assert capsys.readouterr().out.count("pyexiftool failed") == 1
+    assert caplog.text.count("exiftool could not be run") == 1
     assert len(result) == 2
+    # OpenCV's details are kept without exiftool
+    assert (result["frame_rate"] == 5).all() and result["duration"].tolist() == pytest.approx([0.6, 0.6])
+    assert result["codec"].notna().all()
     assert result["datetime"].notna().all()
 
 
