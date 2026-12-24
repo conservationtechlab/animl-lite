@@ -41,3 +41,12 @@ The remaining items would make the manifest more useful to apps that import medi
 
 11. **Whole-number width and height:** pandas' nullable `Int64` instead of floats.
 12. **Don't silently return a saved manifest.** If `out_file` exists, the function returns it even when the folder has changed; add `refresh=True` or a warning.
+
+## Audio (`audio` branch)
+
+`animl.audio` reads recordings with `soundfile` (WAV and FLAC, any bit depth, one window of a long file at a time) and computes spectrograms in dBFS, with columns on one grid for the whole file so neighbouring windows join with no seam (`audio_info`, `read_audio`, `default_n_fft`, `spectrogram`). Still to do:
+
+1. **Audio in `build_file_manifest()`:** WAV and FLAC in `VALID_EXTENSIONS` (item 7 above), with duration, sample rate and channels from `audio_info`, and the recording time from GUANO metadata, AudioMoth's WAV comment or the file name.
+2. **OGG and MP3:** libsndfile reads them; add to `AUDIO_EXTENSIONS` once tried, checking that seeking in MP3 lands on the right sample.
+3. **Mel and log frequency scales** as options to `spectrogram`.
+4. **Sound detection models** (e.g. BirdNET) through the same audio reading.

@@ -1,5 +1,6 @@
 __version__ = '4.0.0'
 
+from animl import audio
 from animl import classification
 from animl import detection
 from animl import export
@@ -12,6 +13,8 @@ from animl import utils
 from animl import video_processing
 from animl import visualization
 
+from animl.audio import (AUDIO_EXTENSIONS, audio_info, default_n_fft, read_audio,
+                          spectrogram,)
 from animl.classification import (classify, load_class_list, load_classifier,
                                   sequence_classification,
                                   single_classification,)
@@ -50,7 +53,8 @@ from animl.video_processing import (extract_frames, get_frame_as_image, get_imag
 from animl.visualization import (MD_COLORS, MD_LABELS, plot_all_bounding_boxes,
                                  plot_box,)
 
-__all__ = ['Cancelled', 'ClassificationBatchResult', 'DetectionBatchResult',
+__all__ = ['AUDIO_EXTENSIONS', 'audio', 'audio_info', 'default_n_fft', 'read_audio', 'spectrogram',
+           'Cancelled', 'ClassificationBatchResult', 'DetectionBatchResult',
            'EmbeddingBatchResult', 'Progress', 'classify_batch', 'classify_batches',
            'detect_batch', 'detect_batches', 'embed_batch', 'embed_batches',
            'iter_manifest_batches', 'streaming', 'IMAGE_EXTENSIONS', 'MD_COLORS', 'MD_LABELS',
