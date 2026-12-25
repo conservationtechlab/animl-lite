@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -123,3 +124,24 @@ def test_windows_past_the_file_end_are_padded(tmp_path):
 def test_spectrogram_refuses_impossible_requests(tmp_path, kwargs):
     with pytest.raises(ValueError):
         audio.spectrogram(_tone(tmp_path / "tone.wav"), **kwargs)
+
+
+def _with_chunks(path, *chunks):
+    # appends RIFF chunks after the samples and fixes the RIFF size
+    data = path.read_bytes() + b"".join(chunk_id + struct.pack("<I", len(body)) + body + b"\x00" * (len(body) % 2)
+                                        for chunk_id, body in chunks)
+    path.write_bytes(data[:4] + struct.pack("<I", len(data) - 8) + data[8:])
+    return path
+
+
+def test_wav_text_chunks_reads_guano_and_the_comment(tmp_path):
+    info = b"INFO" + b"IART\x0a\x00\x00\x00AudioMoth\x00" + b"ICMT\x05\x00\x00\x00hello\x00"
+    # an odd-sized chunk first, so the next is only found by skipping its padding byte
+    path = _with_chunks(_tone(tmp_path / "tone.wav", duration_s=0.1), (b"guan", b"Timestamp: xy"), (b"LIST", info))
+    assert audio.wav_text_chunks(path) == {"guano": "Timestamp: xy", "comment": "hello"}
+
+
+def test_wav_text_chunks_of_files_without_them(tmp_path):
+    empty = {"guano": None, "comment": None}
+    assert audio.wav_text_chunks(_tone(tmp_path / "tone.wav", duration_s=0.1)) == empty
+    assert audio.wav_text_chunks(_tone(tmp_path / "tone.flac", duration_s=0.1)) == empty

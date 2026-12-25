@@ -4,6 +4,7 @@ Audio Functions
 Read recordings and compute spectrograms, for display and for sound models.
 
 """
+import struct
 from pathlib import Path
 from typing import Optional, Union
 
@@ -16,6 +17,8 @@ AUDIO_EXTENSIONS = {".wav", ".flac"}
 DEFAULT_FLOOR_DB = -120.0
 # FFT window length default_n_fft aims for: about 23 ms, a common choice for bird song
 DEFAULT_WINDOW_S = 0.0232
+# metadata chunks larger than this are skipped, so a damaged size can't make us read a whole recording
+MAX_TEXT_CHUNK_BYTES = 1_000_000
 
 
 def audio_info(path: Union[str, Path]) -> dict:
@@ -35,6 +38,61 @@ def audio_info(path: Union[str, Path]) -> dict:
     info = soundfile.info(str(path))
     return {"duration": info.frames / info.samplerate, "sample_rate": info.samplerate,
             "channels": info.channels, "frames": info.frames, "subtype": info.subtype}
+
+
+def wav_text_chunks(path: Union[str, Path]) -> dict:
+    """
+    Read the text metadata recorders write into a WAV file, without reading its samples.
+
+    Args:
+        path (str): the audio file
+
+    Returns:
+        chunks (dict): guano, the GUANO metadata ("guan" chunk) written by Wildlife Acoustics and other
+                       recorders, and comment, the INFO comment (ICMT) where AudioMoth writes its recording
+                       time; each None if the file has none, and both None for files that aren't WAV
+    """
+    chunks = {"guano": None, "comment": None}
+    with open(path, "rb") as file:
+        header = file.read(12)
+        if len(header) < 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
+            return chunks
+        while True:
+            chunk_header = file.read(8)
+            if len(chunk_header) < 8:
+                return chunks
+            chunk_id, size = chunk_header[:4], struct.unpack("<I", chunk_header[4:])[0]
+            # chunks are padded to an even length
+            padded = size + size % 2
+            if chunk_id not in (b"guan", b"LIST") or size > MAX_TEXT_CHUNK_BYTES:
+                # the samples are skipped over, not read
+                file.seek(padded, 1)
+                continue
+            data = file.read(padded)[:size]
+            if chunk_id == b"guan":
+                chunks["guano"] = data.decode("utf-8", errors="replace").strip("\x00")
+            elif data[:4] == b"INFO":
+                chunks["comment"] = _info_comment(data[4:]) or chunks["comment"]
+
+
+def _info_comment(info: bytes) -> Optional[str]:
+    """
+    Find the comment (ICMT) among a WAV INFO list's entries.
+
+    Args:
+        info (bytes): the entries, after the list's "INFO" type
+
+    Returns:
+        comment (str): the comment, or None if the list has none
+    """
+    position = 0
+    while position + 8 <= len(info):
+        entry_id, size = info[position:position + 4], struct.unpack("<I", info[position + 4:position + 8])[0]
+        if entry_id == b"ICMT":
+            # zero-terminated, and not always valid UTF-8
+            return info[position + 8:position + 8 + size].decode("utf-8", errors="replace").strip("\x00")
+        position += 8 + size + size % 2
+    return None
 
 
 def _read_frames(path: Union[str, Path],

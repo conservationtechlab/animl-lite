@@ -18,7 +18,8 @@ import yaml
 from typing import Callable, Optional, Union
 
 from animl.audio import AUDIO_EXTENSIONS, audio_info
-from animl.utils.datetime import get_timezone, get_modify_date, check_time
+from animl.utils.datetime import (get_timezone, get_modify_date, check_time, image_time, video_time, audio_time,
+                                  EMPTY_TIME)
 
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.tiff', '.tif', '.ppm'}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".wmv",
@@ -31,8 +32,7 @@ log = logging.getLogger(__name__)
 # Columns build_file_manifest fills from each file when exif=True
 EMPTY_DETAILS = {"width": None, "height": None,
                  "duration": None, "frame_rate": None, "codec": None,
-                 "sample_rate": None, "channels": None,
-                 "createdate": None, "time_raw": None, "time_source": None}
+                 "sample_rate": None, "channels": None, **EMPTY_TIME}
 
 # Tags exiftool may give a video's length under, in seconds; the container's own figure beats OpenCV's estimate
 VIDEO_DURATION_TAGS = ("QuickTime:Duration", "RIFF:Duration", "Composite:Duration")
@@ -40,9 +40,6 @@ VIDEO_DURATION_TAGS = ("QuickTime:Duration", "RIFF:Duration", "Composite:Duratio
 # Tags for the frame rate and the codec as the file names it; OpenCV reports its decoder's code instead (FMP4 for mp4v)
 VIDEO_FRAME_RATE_TAGS = ("QuickTime:VideoFrameRate", "RIFF:VideoFrameRate")
 VIDEO_CODEC_TAGS = ("QuickTime:CompressorID", "RIFF:VideoCodec")
-
-# Tags holding a video's capture time, best first, with the source each is reported as
-VIDEO_TIME_TAGS = (("QuickTime:CreateDate", "quicktime"), ("EXIF:DateTimeOriginal", "exif"))
 
 
 def build_file_manifest(image_dir: str,
@@ -87,7 +84,10 @@ def build_file_manifest(image_dir: str,
             codec: the video codec, or how audio samples are stored (e.g. "PCM_16")
             sample_rate, channels: for audio
             time_raw: the device's own time string as found in the file, unchanged; empty if it had none
-            time_source: where the time came from: "exif", "quicktime" or "file_modified"
+            time_source: where the time came from: "exif", "quicktime", "guano", "audiomoth", "filename" or
+                         "file_modified"
+            time_utc_offset: minutes from UTC of createdate, for files that state it (GUANO, AudioMoth);
+                             empty for the rest, whose clock's timezone the caller must know
             createdate: the device time as '%Y-%m-%d %H:%M:%S'; empty if the file had none
             filemodified_utc: when the file was last modified, as a UTC timestamp
             filemodifydate: the same, as a string in data_timezone
@@ -159,17 +159,14 @@ def build_file_manifest(image_dir: str,
                 try:
                     if extension in IMAGE_EXTENSIONS:
                         with PIL.Image.open(filepath) as img:
-                            exif_data = img.getexif()
-                            # DateTimeOriginal (in the Exif sub-IFD) is when the shot was taken; DateTime changes if the file is edited
-                            taken = exif_data.get_ifd(0x8769).get(0x9003) or exif_data.get(0x0132)
                             detail = {**EMPTY_DETAILS, "width": img.size[0], "height": img.size[1],
-                                      "createdate": taken, "time_raw": taken, "time_source": "exif" if taken else None}
+                                      **image_time(img.getexif())}
                     elif extension in AUDIO_EXTENSIONS:
                         # the header only, so a long recording isn't read
                         info = audio_info(filepath)
-                        # TODO: recording times from GUANO, AudioMoth comments or file names; dated by file date for now
                         detail = {**EMPTY_DETAILS, "duration": info["duration"], "codec": info["subtype"],
-                                  "sample_rate": info["sample_rate"], "channels": info["channels"]}
+                                  "sample_rate": info["sample_rate"], "channels": info["channels"],
+                                  **audio_time(filepath)}
                     else:
                         vid = cv2.VideoCapture(filepath)
                         try:
@@ -202,11 +199,7 @@ def build_file_manifest(image_dir: str,
                             et = exiftool.ExifToolHelper(executable=exiftool_path)
                         # grouped, numeric tags (pyexiftool's -G -n)
                         metadata = et.get_metadata(filepath)[0]
-                        for tag, source in VIDEO_TIME_TAGS:
-                            if metadata.get(tag):
-                                detail.update(createdate=str(metadata[tag]), time_raw=str(metadata[tag]),
-                                              time_source=source)
-                                break
+                        detail.update(video_time(metadata))
                         # the file's own duration and frame rate beat OpenCV's estimates
                         for column, tags in (("duration", VIDEO_DURATION_TAGS), ("frame_rate", VIDEO_FRAME_RATE_TAGS)):
                             for tag in tags:
@@ -249,6 +242,7 @@ def build_file_manifest(image_dir: str,
         files["createdate"] = files['createdate'].apply(lambda x: check_time(x) if isinstance(x, str) else None)
         no_time = files["createdate"].isna()
         files.loc[no_time, "time_raw"] = None
+        files.loc[no_time, "time_utc_offset"] = None
         files.loc[no_time, "time_source"] = "file_modified"
         # select createdate if not none, else choose filemodify date
         files["datetime"] = files["createdate"].fillna(files["filemodifydate"])
