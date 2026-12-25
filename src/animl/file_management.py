@@ -17,12 +17,13 @@ import exiftool
 import yaml
 from typing import Callable, Optional, Union
 
+from animl.audio import AUDIO_EXTENSIONS, audio_info
 from animl.utils.datetime import get_timezone, get_modify_date, check_time
 
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.tiff', '.tif', '.ppm'}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".wmv",
                     ".mpg", ".mpeg", ".asf", ".m4v"}
-VALID_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+VALID_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,7 @@ log = logging.getLogger(__name__)
 # Columns build_file_manifest fills from each file when exif=True
 EMPTY_DETAILS = {"width": None, "height": None,
                  "duration": None, "frame_rate": None, "codec": None,
+                 "sample_rate": None, "channels": None,
                  "createdate": None, "time_raw": None, "time_source": None}
 
 # Tags exiftool may give a video's length under, in seconds; the container's own figure beats OpenCV's estimate
@@ -54,7 +56,7 @@ def build_file_manifest(image_dir: str,
                         exiftool_path: Optional[str] = None,
                         return_skipped: bool = False):
     """
-    Find Image/Video Files and Gather exif Data.
+    Find Image/Video/Audio Files and Gather exif Data.
 
     Args:
         image_dir (str): directory of files to analyze
@@ -79,8 +81,11 @@ def build_file_manifest(image_dir: str,
 
     Returns:
         files (pd.DataFrame): one row per readable file. With exif=True it also has:
-            width, height: frame size in pixels
-            duration, frame_rate, codec: for videos; empty for images
+            width, height: frame size in pixels; empty for audio
+            duration: length in seconds, for videos and audio
+            frame_rate: for videos
+            codec: the video codec, or how audio samples are stored (e.g. "PCM_16")
+            sample_rate, channels: for audio
             time_raw: the device's own time string as found in the file, unchanged; empty if it had none
             time_source: where the time came from: "exif", "quicktime" or "file_modified"
             createdate: the device time as '%Y-%m-%d %H:%M:%S'; empty if the file had none
@@ -99,7 +104,7 @@ def build_file_manifest(image_dir: str,
 
     files = Path(image_dir).rglob("*.*") if recursive else Path(image_dir).glob("*.*")
 
-    # only keep images and videos
+    # only keep images, videos and audio
     found = []
     for f in files:
         if should_cancel is not None and should_cancel():
@@ -159,6 +164,12 @@ def build_file_manifest(image_dir: str,
                             taken = exif_data.get_ifd(0x8769).get(0x9003) or exif_data.get(0x0132)
                             detail = {**EMPTY_DETAILS, "width": img.size[0], "height": img.size[1],
                                       "createdate": taken, "time_raw": taken, "time_source": "exif" if taken else None}
+                    elif extension in AUDIO_EXTENSIONS:
+                        # the header only, so a long recording isn't read
+                        info = audio_info(filepath)
+                        # TODO: recording times from GUANO, AudioMoth comments or file names; dated by file date for now
+                        detail = {**EMPTY_DETAILS, "duration": info["duration"], "codec": info["subtype"],
+                                  "sample_rate": info["sample_rate"], "channels": info["channels"]}
                     else:
                         vid = cv2.VideoCapture(filepath)
                         try:

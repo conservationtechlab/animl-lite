@@ -29,7 +29,7 @@ def _noise(path: Path, duration_s: float = 3.0, rate: int = 22050) -> Path:
 
 def test_audio_info_reads_the_header(tmp_path):
     info = audio.audio_info(_tone(tmp_path / "tone.wav", duration_s=1.5, rate=48000, channels=2))
-    assert info == {"duration": 1.5, "sample_rate": 48000, "channels": 2, "frames": 72000}
+    assert info == {"duration": 1.5, "sample_rate": 48000, "channels": 2, "frames": 72000, "subtype": "PCM_16"}
 
 
 def test_24_bit_flac_is_read(tmp_path):

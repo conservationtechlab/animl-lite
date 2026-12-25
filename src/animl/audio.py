@@ -26,15 +26,15 @@ def audio_info(path: Union[str, Path]) -> dict:
         path (str): the audio file
 
     Returns:
-        info (dict): duration (seconds), sample_rate (samples per second), channels, and frames (samples
-                     per channel)
+        info (dict): duration (seconds), sample_rate (samples per second), channels, frames (samples
+                     per channel), and subtype (how samples are stored, e.g. "PCM_16" or "FLOAT")
 
     Raises:
         soundfile.LibsndfileError: if the file can't be read as audio
     """
     info = soundfile.info(str(path))
     return {"duration": info.frames / info.samplerate, "sample_rate": info.samplerate,
-            "channels": info.channels, "frames": info.frames}
+            "channels": info.channels, "frames": info.frames, "subtype": info.subtype}
 
 
 def _read_frames(path: Union[str, Path],
