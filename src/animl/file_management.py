@@ -6,9 +6,9 @@ This module provides functions and classes for managing files and directories.
 @ Kyra Swanson 2023
 """
 import json
+import logging
 from pathlib import Path, PosixPath
 from datetime import datetime
-from zoneinfo import ZoneInfo
 import pandas as pd
 import numpy as np
 import PIL
@@ -17,10 +17,29 @@ import exiftool
 import yaml
 from typing import Callable, Optional, Union
 
+from animl.audio import AUDIO_EXTENSIONS, audio_info
+from animl.utils.datetime import (get_timezone, get_modify_date, check_time, image_time, video_time, audio_time,
+                                  EMPTY_TIME)
+
 IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.tiff', '.tif', '.ppm'}
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".wmv",
                     ".mpg", ".mpeg", ".asf", ".m4v"}
-VALID_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+VALID_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
+
+log = logging.getLogger(__name__)
+
+
+# Columns build_file_manifest fills from each file when exif=True
+EMPTY_DETAILS = {"width": None, "height": None,
+                 "duration": None, "frame_rate": None, "codec": None,
+                 "sample_rate": None, "channels": None, **EMPTY_TIME}
+
+# Tags exiftool may give a video's length under, in seconds; the container's own figure beats OpenCV's estimate
+VIDEO_DURATION_TAGS = ("QuickTime:Duration", "RIFF:Duration", "Composite:Duration")
+
+# Tags for the frame rate and the codec as the file names it; OpenCV reports its decoder's code instead (FMP4 for mp4v)
+VIDEO_FRAME_RATE_TAGS = ("QuickTime:VideoFrameRate", "RIFF:VideoFrameRate")
+VIDEO_CODEC_TAGS = ("QuickTime:CompressorID", "RIFF:VideoCodec")
 
 
 def build_file_manifest(image_dir: str,
@@ -31,9 +50,10 @@ def build_file_manifest(image_dir: str,
                         deployment_depth: Optional[int] = None,
                         recursive: bool = True,
                         should_cancel: Optional[Callable[[], bool]] = None,
-                        exiftool_path: Optional[str] = None):
+                        exiftool_path: Optional[str] = None,
+                        return_skipped: bool = False):
     """
-    Find Image/Video Files and Gather exif Data.
+    Find Image/Video/Audio Files and Gather exif Data.
 
     Args:
         image_dir (str): directory of files to analyze
@@ -53,31 +73,55 @@ def build_file_manifest(image_dir: str,
                                   partial=None. Nothing is written to out_file for a cancelled run
         exiftool_path (str): the exiftool program used to read video capture times, e.g. a copy bundled with
                              an app; if None, exiftool is looked up on PATH
+        return_skipped (bool): if True, also return the files that couldn't be read, which are left out of the
+                               manifest
 
     Returns:
-        files (pd.DataFrame): list of files with or without file modify dates
+        files (pd.DataFrame): one row per readable file. With exif=True it also has:
+            width, height: frame size in pixels; empty for audio
+            duration: length in seconds, for videos and audio
+            frame_rate: for videos
+            codec: the video codec, or how audio samples are stored (e.g. "PCM_16")
+            sample_rate, channels: for audio
+            time_raw: the device's own time string as found in the file, unchanged; empty if it had none
+            time_source: where the time came from: "exif", "quicktime", "guano", "audiomoth", "filename" or
+                         "file_modified"
+            time_utc_offset: minutes from UTC of createdate, for files that state it (GUANO, AudioMoth);
+                             empty for the rest, whose clock's timezone the caller must know
+            createdate: the device time as '%Y-%m-%d %H:%M:%S'; empty if the file had none
+            filemodified_utc: when the file was last modified, as a UTC timestamp
+            filemodifydate: the same, as a string in data_timezone
+            datetime: createdate, or filemodifydate where there is none
+        skipped (pd.DataFrame): only if return_skipped; filepath and error of each file that couldn't be read
     """
     image_dir = Path(image_dir)
+    skipped = []
     if check_file(out_file, output_type="Manifest"):
-        return load_data(out_file)
+        files = load_data(out_file)
+        return (files, pd.DataFrame(skipped, columns=["filepath", "error"])) if return_skipped else files
     if not image_dir.is_dir():
         raise FileNotFoundError(f"The given directory: {image_dir}, does not exist.")
 
     files = Path(image_dir).rglob("*.*") if recursive else Path(image_dir).glob("*.*")
 
-    # only keep images and videos
+    # only keep images, videos and audio
     found = []
     for f in files:
         if should_cancel is not None and should_cancel():
             from animl.streaming import Cancelled  # not at the top: streaming imports this module
             raise Cancelled()
-        if Path(f).suffix.lower() in VALID_EXTENSIONS:
-            found.append(str(f))
+        if Path(f).suffix.lower() not in VALID_EXTENSIONS:
+            continue
+        # macOS writes "._" files beside each file on cards it has used; they hold only Finder data
+        if Path(f).name.startswith("._"):
+            log.debug("Skipping macOS metadata file %s", f)
+            continue
+        found.append(str(f))
     files = found
 
     # no files found, return empty dataframe
     if not files:
-        return pd.DataFrame()
+        return (pd.DataFrame(), pd.DataFrame(skipped, columns=["filepath", "error"])) if return_skipped else pd.DataFrame()
 
     files = pd.DataFrame(files, columns=["filepath"])
     files["filename"] = files["filepath"].apply(lambda x: Path(x).name)
@@ -102,114 +146,113 @@ def build_file_manifest(image_dir: str,
     invalid = []
 
     if exif:
+        # one dict per file, made into columns at the end: setting cells one at a time was slow on large folders
+        details = []
         # one exiftool process for all videos, starting one per video was most of the time spent on them
         et = None
         exiftool_failed = False
         try:
-            for i, row in files.iterrows():
+            for i, (filepath, extension) in enumerate(zip(files["filepath"], files["extension"])):
                 if should_cancel is not None and should_cancel():
                     from animl.streaming import Cancelled  # not at the top: streaming imports this module
                     raise Cancelled()
-                if row["extension"] in IMAGE_EXTENSIONS:
-                    try:
-                        img = PIL.Image.open(row['filepath'])
-                        files.loc[i, "width"] = img.size[0]
-                        files.loc[i, "height"] = img.size[1]
-                        exif_data = img.getexif()
-                        # DateTimeOriginal (in the Exif sub-IFD) is when the shot was taken; DateTime changes if the file is edited
-                        files.loc[i, "createdate"] = exif_data.get_ifd(0x8769).get(0x9003) or exif_data.get(0x0132)
-                    except PIL.UnidentifiedImageError:
-                        print(f"Error processing image file {row['filepath']}")
-                        invalid.append(i)
-
-                elif row["extension"] in VIDEO_EXTENSIONS:
-                    try:
-                        vid = cv2.VideoCapture(row['filepath'])
-                        # check if video opened successfully
-                        if not vid.isOpened():
-                            print(f"Error opening video file {row['filepath']}")
-                            invalid.append(i)
-                            continue
-                        files.loc[i, "width"] = int(vid.get(cv2.CAP_PROP_FRAME_WIDTH))
-                        files.loc[i, "height"] = int(vid.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                    except Exception as e:
-                        print(f"Error processing file {row['filepath']}: {e}")
-                        invalid.append(i)
-                    # for videos try to get createdate from exiftool, but use filemodifydate as backup
-                    files.loc[i, "createdate"] = None
-                    if not exiftool_failed:
+                try:
+                    if extension in IMAGE_EXTENSIONS:
+                        with PIL.Image.open(filepath) as img:
+                            detail = {**EMPTY_DETAILS, "width": img.size[0], "height": img.size[1],
+                                      **image_time(img.getexif())}
+                    elif extension in AUDIO_EXTENSIONS:
+                        # the header only, so a long recording isn't read
+                        info = audio_info(filepath)
+                        detail = {**EMPTY_DETAILS, "duration": info["duration"], "codec": info["subtype"],
+                                  "sample_rate": info["sample_rate"], "channels": info["channels"],
+                                  **audio_time(filepath)}
+                    else:
+                        vid = cv2.VideoCapture(filepath)
                         try:
-                            if et is None:
-                                et = exiftool.ExifToolHelper(executable=exiftool_path)
-                            metadata = et.get_metadata(row['filepath'])[0]
-                            if "QuickTime:CreateDate" in metadata:
-                                files.loc[i, "createdate"] = metadata["QuickTime:CreateDate"]
-                            elif "EXIF:DateTimeOriginal" in metadata:
-                                files.loc[i, "createdate"] = metadata["EXIF:DateTimeOriginal"]
-                        except Exception:
-                            # exiftool missing: say so once, not for every video
-                            if et is None or not et.running:
-                                exiftool_failed = True
-                                print(f"pyexiftool failed, is exiftool installed and in PATH (or at exiftool_path={exiftool_path!r})? \n",
-                                      "createdate cannot be determined for videos, falling back to filemodifydate.")
-                            else:
-                                print(f"exiftool could not read {row['filepath']}, falling back to filemodifydate.")
+                            # opening it also checks the video is readable at all
+                            if not vid.isOpened():
+                                raise ValueError("OpenCV could not open the video")
+                            frame_rate = vid.get(cv2.CAP_PROP_FPS)
+                            frame_count = vid.get(cv2.CAP_PROP_FRAME_COUNT)
+                            fourcc = int(vid.get(cv2.CAP_PROP_FOURCC))
+                            # four characters packed into an int, e.g. "avc1"; 0 when OpenCV doesn't know
+                            codec = "".join(chr((fourcc >> 8 * j) & 0xFF) for j in range(4)).strip("\x00 ") or None
+                            detail = {**EMPTY_DETAILS,
+                                      "width": int(vid.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                                      "height": int(vid.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                                      # OpenCV's frame count is an estimate for some containers; exiftool's replaces it
+                                      "duration": frame_count / frame_rate if frame_rate > 0 and frame_count > 0 else None,
+                                      "frame_rate": frame_rate if frame_rate > 0 else None, "codec": codec}
+                        finally:
+                            vid.release()
+                except Exception as e:
+                    log.warning("Skipping %s: %s", filepath, e)
+                    skipped.append((filepath, str(e)))
+                    invalid.append(i)
+                    details.append({})
+                    continue
+                # for videos try to get the time from exiftool, falling back to filemodifydate
+                if extension in VIDEO_EXTENSIONS and not exiftool_failed:
+                    try:
+                        if et is None:
+                            et = exiftool.ExifToolHelper(executable=exiftool_path)
+                        # grouped, numeric tags (pyexiftool's -G -n)
+                        metadata = et.get_metadata(filepath)[0]
+                        detail.update(video_time(metadata))
+                        # the file's own duration and frame rate beat OpenCV's estimates
+                        for column, tags in (("duration", VIDEO_DURATION_TAGS), ("frame_rate", VIDEO_FRAME_RATE_TAGS)):
+                            for tag in tags:
+                                if isinstance(metadata.get(tag), (int, float)) and metadata[tag] > 0:
+                                    detail[column] = float(metadata[tag])
+                                    break
+                        # get codec
+                        for tag in VIDEO_CODEC_TAGS:
+                            if isinstance(metadata.get(tag), str) and metadata[tag].strip():
+                                detail["codec"] = metadata[tag].strip()
+                                break
+                    except Exception:
+                        # exiftool missing: say so once, not for every video
+                        if et is None or not et.running:
+                            exiftool_failed = True
+                            log.warning("exiftool could not be run (exiftool_path=%r, else looked up on PATH), so "
+                                        "videos are dated by when their files were last modified", exiftool_path)
+                        else:
+                            log.warning("exiftool could not read %s; it is dated by when the file was last "
+                                        "modified", filepath)
+                details.append(detail)
         finally:
             if et is not None and et.running:
                 et.terminate()
+        details = pd.DataFrame(details, index=files.index, columns=list(EMPTY_DETAILS))
+        files = pd.concat([files, details], axis=1)
 
-        # determine local timezone for conversion
-        local_tz = datetime.now().astimezone().tzinfo
-        if data_timezone is not None:
-            try:
-                data_tz = ZoneInfo(data_timezone)
-            except Exception as e:
-                print(f"Error with timezone: {e}. Defaulting to local timezone.")
-                data_tz = local_tz
-        else:
-            data_tz = local_tz
+        # file dates are given in the timezone the cameras were set to
+        data_tz = get_timezone(data_timezone)
 
-        # get filemodifydate as backup (videos, etc)
-        def get_modify_date(x):
-            local = datetime.fromtimestamp(Path(x).stat().st_mtime, tz=local_tz)
-            adjusted = local.astimezone(data_tz)
-            return adjusted.strftime('%Y-%m-%d %H:%M:%S')
+        # files dropped below as invalid have no path to stat
+        readable = ~files.index.isin(invalid)
+        files.loc[readable, "filemodifydate"] = files.loc[readable, "filepath"].apply(get_modify_date, data_tz=data_tz)
+        # a true instant, unlike the device times, so callers needn't stat the file again
+        files.loc[readable, "filemodified_utc"] = pd.to_datetime(
+            files.loc[readable, "filepath"].apply(lambda x: Path(x).stat().st_mtime), unit="s", utc=True)
 
-        # function to convert multiple string formats to desired format, returns None if not recognized
-        def check_time(timestamp, tzinfo=data_tz):
-            input_formats = ['%Y:%m:%d %H:%M:%S', "%d-%m-%Y %H:%M", "%Y/%m/%d %H:%M:%S"]
-            desired_format = '%Y-%m-%d %H:%M:%S'
-            try:
-                timestamp = datetime.strptime(timestamp, desired_format).replace(tzinfo=tzinfo)
-                return timestamp.strftime(desired_format)
-            except ValueError:
-                pass
-            # Try other input formats
-            for fmt in input_formats:
-                try:
-                    newtimestamp = datetime.strptime(timestamp, fmt).replace(tzinfo=tzinfo)
-                    return newtimestamp.strftime(desired_format)
-                except ValueError:
-                    continue
-            # timestamp not recognized
-            return None
-        files["filemodifydate"] = files["filepath"].apply(get_modify_date)
-
-        if "createdate" in files.columns:
-            # convert multiple string formats to datetime
-            files['createdate'] = files['createdate'].replace(r'^\s*$', None, regex=True)
-            files["createdate"] = files['createdate'].apply(lambda x: check_time(x) if isinstance(x, str) else x)
-            # select createdate if not none, else choose filemodify date
-            files["datetime"] = files["createdate"].fillna(files["filemodifydate"])
-        else:
-            files["datetime"] = files["filemodifydate"]
+        # convert multiple string formats to datetime; a time that can't be read (e.g. 0000:00:00) counts as none
+        files['createdate'] = files['createdate'].replace(r'^\s*$', None, regex=True)
+        files["createdate"] = files['createdate'].apply(lambda x: check_time(x) if isinstance(x, str) else None)
+        no_time = files["createdate"].isna()
+        files.loc[no_time, "time_raw"] = None
+        files.loc[no_time, "time_utc_offset"] = None
+        files.loc[no_time, "time_source"] = "file_modified"
+        # select createdate if not none, else choose filemodify date
+        files["datetime"] = files["createdate"].fillna(files["filemodifydate"])
 
     files = files.drop(index=invalid).reset_index(drop=True)
 
     if out_file:
         save_data(files, out_file)
 
-    return files
+    return (files, pd.DataFrame(skipped, columns=["filepath", "error"])) if return_skipped else files
 
 
 class WorkingDirectory():

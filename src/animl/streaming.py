@@ -35,7 +35,7 @@ import pandas as pd
 
 from animl import generator
 from animl.utils.general import ScoreWeights, softmax
-from animl.utils.visualization import MD_LABELS
+from animl.visualization import MD_LABELS
 
 
 class Cancelled(Exception):

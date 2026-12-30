@@ -4,17 +4,19 @@ from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
+import pytest
 from PIL import Image
 
 from animl import detection
+from raw_detections import v1000_raw  # tests/ is on the import path
 
 
 class FakeDetector:
-    """ONNX-like MegaDetector returning fixed boxes in letterboxed 960x960 pixels"""
+    """ONNX-like MegaDetector v1000 whose raw output gives back fixed boxes in letterboxed 960x960 pixels"""
     model_type = "megadetector"
 
     def __init__(self, boxes):
-        self.boxes = np.array(boxes, dtype=np.float32)
+        self.boxes = v1000_raw(boxes)
 
     def get_inputs(self):
         return [SimpleNamespace(name="images")]
@@ -121,3 +123,63 @@ class TestParseDetectionsEmpty:
         df = detection.parse_detections(frames)
         assert df[["filepath", "category_label", "bbox_w"]].values.tolist()[0] == ["a.jpg", "animal", 0.3]
         assert df["category_label"].tolist() == ["animal", "empty"]
+
+
+def _convert(raw, model_type, conf=0.1):
+    """Run raw output for a batch through _convert_detections on 960x960 inputs, without letterboxing"""
+    n = raw.shape[0] if raw.ndim == 3 else 1
+    batch = (np.zeros((n, 3, 960, 960), np.float32), ["img.jpg"] * n, [0] * n, np.array([[960, 960]] * n))
+    return detection._convert_detections(raw, batch, letterbox=False, confidence_threshold=conf,
+                                         model_type=model_type)
+
+
+def _v5_raw(boxes, n_classes=3, n_anchors=32):
+    """Raw MegaDetector v5 output for one image, [n_anchors, 5 + n_classes], from (x1, y1, x2, y2, conf, class)"""
+    out = np.zeros((n_anchors, 5 + n_classes), np.float32)
+    for anchor, (x1, y1, x2, y2, conf, cls) in enumerate(boxes):
+        out[anchor, :5] = (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1, 1.0
+        out[anchor, 5 + int(cls)] = conf
+    return out
+
+
+BOX = [96, 192, 480, 576, 0.9, 0]  # one animal, in model-input pixels
+
+
+class TestModelTypes:
+    def test_megadetector_means_v1000(self):
+        raw = v1000_raw([BOX])[np.newaxis]
+        assert _convert(raw, "megadetector") == _convert(raw, "megadetector_v1000")
+        assert _convert(raw, "megadetector")[0]["detections"][0]["category"] == 1  # animal
+
+    def test_v5_raw_output_gets_nms(self):
+        (result,) = _convert(_v5_raw([BOX, [100, 196, 484, 580, 0.8, 0]])[np.newaxis], "megadetector_v5a")
+        # the second box overlaps the first, so NMS keeps only the first
+        assert [det["category"] for det in result["detections"]] == [1]
+        # float32 output, so compare loosely
+        assert result["detections"][0]["conf"] == pytest.approx(0.9)
+        assert result["detections"][0]["bbox_x"] == pytest.approx(0.1)
+
+    def test_yolo_keeps_its_own_class_numbers(self):
+        (result,) = _convert(v1000_raw([BOX])[np.newaxis], "yolo")
+        assert result["detections"][0]["category"] == 0
+
+    def test_unknown_type_is_refused(self):
+        # an unknown type used to pass raw output through as if it were finished boxes
+        with pytest.raises(ValueError, match="Unsupported detector model type 'mdv5'"):
+            _convert(v1000_raw([BOX])[np.newaxis], "mdv5")
+
+
+class TestExportedWithNms:
+    def test_flat_v5_output_is_refused(self):
+        # an export with NMS built in can give one row per box with no image index
+        with pytest.raises(ValueError, match="NMS built in"):
+            _convert(np.array([BOX], np.float32), "megadetector_v5")
+
+    def test_v1000_file_given_as_v5_is_refused(self):
+        with pytest.raises(ValueError, match="Check the detector model type"):
+            _convert(v1000_raw([BOX])[np.newaxis], "megadetector_v5")
+
+    def test_flat_v1000_output_is_refused(self):
+        # used to fail with an IndexError on shape[2]
+        with pytest.raises(ValueError, match="NMS built in"):
+            _convert(np.array([BOX], np.float32), "megadetector_v1000")

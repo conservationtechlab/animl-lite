@@ -216,12 +216,21 @@ def get_frame_as_image(video_path, frame=0):
 
     Returns:
         rgb_frame: extracted frame as RGB image
-    """
-    cap = cv2.VideoCapture(video_path)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
-    ret, still = cap.read()  # Read the first frame
-    cap.release()
 
-    if ret:
-        rgb_frame = cv2.cvtColor(still, cv2.COLOR_BGR2RGB)
-    return rgb_frame
+    Raises:
+        ValueError: if the video can't be opened or the frame can't be read, e.g. one past the end
+    """
+    # str() so a Path works too; OpenCV's Python binding doesn't take every PathLike
+    cap = cv2.VideoCapture(str(video_path))
+    try:
+        if not cap.isOpened():
+            raise ValueError(f"couldn't open video {video_path}")
+        cap.set(cv2.CAP_PROP_POS_FRAMES, frame)
+        ret, still = cap.read()
+    finally:
+        cap.release()
+
+    # read() gives no frame past the end or for a corrupt one; without this check the caller got an UnboundLocalError
+    if not ret:
+        raise ValueError(f"couldn't read frame {frame} of {video_path}")
+    return cv2.cvtColor(still, cv2.COLOR_BGR2RGB)

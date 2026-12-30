@@ -8,14 +8,15 @@ import pytest
 from PIL import Image
 
 from animl import detection
+from raw_detections import v1000_raw  # tests/ is on the import path
 
 
 class FakeDetector:
-    """ONNX-like MegaDetector returning fixed boxes in letterboxed 960x960 pixels"""
+    """ONNX-like MegaDetector v1000 whose raw output gives back fixed boxes in letterboxed 960x960 pixels"""
     model_type = "megadetector"
 
     def __init__(self, boxes):
-        self.boxes = np.array(boxes, dtype=np.float32)
+        self.boxes = v1000_raw(boxes)
 
     def get_inputs(self):
         return [SimpleNamespace(name="images")]
