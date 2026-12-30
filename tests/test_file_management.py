@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import struct
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import cv2
 import numpy as np
 import pandas as pd
 import pytest
+import soundfile
 from PIL import Image
 
 from animl import file_management
@@ -21,6 +23,7 @@ def test_valid_extensions_contains_expected_types():
     assert ".mp4" in file_management.VIDEO_EXTENSIONS
     assert file_management.IMAGE_EXTENSIONS.issubset(file_management.VALID_EXTENSIONS)
     assert file_management.VIDEO_EXTENSIONS.issubset(file_management.VALID_EXTENSIONS)
+    assert {".wav", ".flac"}.issubset(file_management.VALID_EXTENSIONS)
 
 
 def test_build_file_manifest_finds_supported_files(image_dir: Path):
@@ -160,6 +163,51 @@ def test_build_file_manifest_images_have_no_video_details(tmp_path: Path):
     _jpeg_with_times(tmp_path / "a.jpg", modified=None, original=None)
     row = file_management.build_file_manifest(tmp_path, exif=True).iloc[0]
     assert pd.isna(row["duration"]) and pd.isna(row["frame_rate"]) and pd.isna(row["codec"])
+
+
+def test_build_file_manifest_reads_audio_details(tmp_path: Path):
+    samples = np.zeros((72000, 2), dtype=np.float32)
+    soundfile.write(str(tmp_path / "dawn.wav"), samples, 48000, subtype="PCM_24")
+    soundfile.write(str(tmp_path / "dusk.flac"), samples[:, 0], 22050, subtype="PCM_16")
+    rows = file_management.build_file_manifest(tmp_path, exif=True).set_index("filename")
+    dawn, dusk = rows.loc["dawn.wav"], rows.loc["dusk.flac"]
+    assert (dawn["duration"], dawn["sample_rate"], dawn["channels"], dawn["codec"]) == (1.5, 48000, 2, "PCM_24")
+    assert (dusk["sample_rate"], dusk["channels"], dusk["codec"]) == (22050, 1, "PCM_16")
+    assert dusk["duration"] == pytest.approx(72000 / 22050)
+    # no picture, and no recording time read yet, so dated by the file
+    assert pd.isna(dawn["width"]) and pd.isna(dawn["frame_rate"])
+    assert dawn["time_source"] == "file_modified"
+    assert dawn["datetime"] == dawn["filemodifydate"]
+
+
+def test_build_file_manifest_reads_recording_times(tmp_path: Path):
+    soundfile.write(str(tmp_path / "20260701_053000.wav"), np.zeros(800, dtype=np.float32), 8000)
+    moth = tmp_path / "moth.wav"
+    soundfile.write(str(moth), np.zeros(800, dtype=np.float32), 8000)
+    comment = b"Recorded at 21:00:00 24/02/2019 (UTC+1) by AudioMoth\x00"
+    info = b"INFO" + b"ICMT" + struct.pack("<I", len(comment)) + comment
+    data = moth.read_bytes() + b"LIST" + struct.pack("<I", len(info)) + info
+    moth.write_bytes(data[:4] + struct.pack("<I", len(data) - 8) + data[8:])
+    rows = file_management.build_file_manifest(tmp_path, exif=True).set_index("filename")
+    named, stated = rows.loc["20260701_053000.wav"], rows.loc["moth.wav"]
+    assert (named["createdate"], named["time_source"], named["datetime"]) == (
+        "2026-07-01 05:30:00", "filename", "2026-07-01 05:30:00")
+    assert pd.isna(named["time_utc_offset"])
+    assert (stated["createdate"], stated["time_source"], stated["time_utc_offset"]) == (
+        "2019-02-24 21:00:00", "audiomoth", 60)
+
+
+def test_build_file_manifest_skips_unreadable_audio(tmp_path: Path):
+    (tmp_path / "broken.wav").write_bytes(b"RIFF not really")
+    manifest, skipped = file_management.build_file_manifest(tmp_path, exif=True, return_skipped=True)
+    assert manifest.empty
+    assert skipped["filepath"].tolist() == [str(tmp_path / "broken.wav")]
+
+
+def test_build_file_manifest_images_have_no_audio_details(tmp_path: Path):
+    _jpeg_with_times(tmp_path / "a.jpg", modified=None, original=None)
+    row = file_management.build_file_manifest(tmp_path, exif=True).iloc[0]
+    assert pd.isna(row["sample_rate"]) and pd.isna(row["channels"])
 
 
 def _write_video(path: Path) -> None:
