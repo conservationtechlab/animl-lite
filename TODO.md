@@ -14,7 +14,9 @@ All changes to animl-lite go into the 4.0.0 release. So far it:
 - logs through `logging` instead of printing;
 - returns the files it couldn't read, with the error, when called with `return_skipped=True`;
 - skips macOS `._` files;
-- builds the DataFrame once, and runs one exiftool process for all videos.
+- builds the DataFrame once, and runs one exiftool process for all videos;
+- reports progress to a `progress` callback with a `ManifestProgress`, for listing and then reading the files;
+- takes a `file_list` to read instead of walking the folder.
 
 The remaining items would make the manifest more useful to apps that import media from it, such as Project Soar.
 
@@ -34,7 +36,7 @@ The remaining items would make the manifest more useful to apps that import medi
 ### Speed and large folders
 
 8. **Ask exiftool about videos in batches** of, say, 100 files per call instead of one at a time.
-9. **A progress callback** alongside `should_cancel`, so an app can show "1,200 of 40,000 files". Optionally read files in parallel threads, which helps on network drives and slow card readers.
+9. **Read files in parallel threads,** which helps on network drives and slow card readers.
 10. **Optional hashing and file size** in the same pass, to save callers a second walk through the files.
 
 ### Smaller fixes
