@@ -137,6 +137,52 @@ def test_build_file_manifest_reports_skipped_files(tmp_path: Path, caplog):
     assert "broken.jpg" in caplog.text
 
 
+def test_build_file_manifest_reports_progress_for_each_stage(tmp_path: Path):
+    for name in ("a.jpg", "b.jpg", "c.jpg"):
+        _jpeg_with_times(tmp_path / name, modified=None, original=None)
+    (tmp_path / "notes.txt").write_text("not media")
+    calls = []
+    file_management.build_file_manifest(tmp_path, exif=True, progress=calls.append)
+    # listing knows no total; reading knows it from the start
+    Progress = file_management.ManifestProgress
+    assert calls == [Progress("listing", 0), Progress("listing", 3), Progress("reading", 0, 3), Progress("reading", 3, 3)]
+
+
+def test_build_file_manifest_reports_progress_every_so_many_files(tmp_path: Path, monkeypatch):
+    for index in range(5):
+        _jpeg_with_times(tmp_path / f"{index}.jpg", modified=None, original=None)
+    monkeypatch.setattr(file_management, "PROGRESS_EVERY_FILES", 2)
+    calls = []
+    file_management.build_file_manifest(tmp_path, exif=True, progress=calls.append)
+    assert [(call.stage, call.files_done) for call in calls] == [
+        ("listing", 0), ("listing", 2), ("listing", 4), ("listing", 5),
+        ("reading", 0), ("reading", 2), ("reading", 4), ("reading", 5)]
+
+
+def test_build_file_manifest_without_exif_only_lists(tmp_path: Path):
+    _jpeg_with_times(tmp_path / "a.jpg", modified=None, original=None)
+    calls = []
+    file_management.build_file_manifest(tmp_path, exif=False, progress=calls.append)
+    assert {call.stage for call in calls} == {"listing"}
+
+
+def test_build_file_manifest_uses_a_given_file_list(tmp_path: Path):
+    for station in ("north", "south"):
+        (tmp_path / station).mkdir()
+        _jpeg_with_times(tmp_path / station / "a.jpg", modified=None, original=None)
+    (tmp_path / "north" / "notes.txt").write_text("not media")
+    calls = []
+    manifest = file_management.build_file_manifest(
+        tmp_path, exif=True, station_depth=1, progress=calls.append,
+        file_list=[tmp_path / "north" / "a.jpg", tmp_path / "north" / "notes.txt"])
+    # only the listed media; the south file is left out, and the depth still counts from image_dir
+    assert manifest["filepath"].tolist() == [str(tmp_path / "north" / "a.jpg")]
+    assert manifest["station"].tolist() == ["north"]
+    # no walk, so no listing stage
+    Progress = file_management.ManifestProgress
+    assert calls == [Progress("reading", 0, 1), Progress("reading", 1, 1)]
+
+
 def test_build_file_manifest_returns_only_the_manifest_by_default(tmp_path: Path):
     (tmp_path / "broken.jpg").write_bytes(b"not an image")
     assert isinstance(file_management.build_file_manifest(tmp_path, exif=True), pd.DataFrame)

@@ -7,6 +7,7 @@ This module provides functions and classes for managing files and directories.
 """
 import json
 import logging
+from dataclasses import dataclass
 from pathlib import Path, PosixPath
 from datetime import datetime
 import pandas as pd
@@ -15,7 +16,7 @@ import PIL
 import cv2
 import exiftool
 import yaml
-from typing import Callable, Optional, Union
+from typing import Callable, Iterable, Optional, Union
 
 from animl.audio import AUDIO_EXTENSIONS, audio_info
 from animl.utils.datetime import (get_timezone, get_modify_date, check_time, image_time, video_time, audio_time,
@@ -27,6 +28,24 @@ VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".wmv",
 VALID_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS | AUDIO_EXTENSIONS
 
 log = logging.getLogger(__name__)
+
+# build_file_manifest reports progress after this many files
+PROGRESS_EVERY_FILES = 100
+
+
+@dataclass(frozen=True)
+class ManifestProgress:
+    """
+    How far build_file_manifest is, reported at the start and end of each stage and every PROGRESS_EVERY_FILES files.
+
+    Attributes:
+        stage (str): "listing" while walking the folder, then "reading" while opening each file (only with exif=True)
+        files_done (int): media files found so far when listing; files read so far when reading
+        files_total (Optional[int]): every file to read when reading; None when listing, as the walk hasn't ended
+    """
+    stage: str
+    files_done: int
+    files_total: Optional[int] = None
 
 
 # Columns build_file_manifest fills from each file when exif=True
@@ -51,7 +70,9 @@ def build_file_manifest(image_dir: str,
                         recursive: bool = True,
                         should_cancel: Optional[Callable[[], bool]] = None,
                         exiftool_path: Optional[str] = None,
-                        return_skipped: bool = False):
+                        return_skipped: bool = False,
+                        progress: Optional[Callable[[ManifestProgress], None]] = None,
+                        file_list: Optional[Iterable[Union[str, Path]]] = None):
     """
     Find Image/Video/Audio Files and Gather exif Data.
 
@@ -75,6 +96,11 @@ def build_file_manifest(image_dir: str,
                              an app; if None, exiftool is looked up on PATH
         return_skipped (bool): if True, also return the files that couldn't be read, which are left out of the
                                manifest
+        progress (callable): called with a ManifestProgress at the start and end of each stage, and every 100
+                             files in between
+        file_list (iterable): files to use instead of walking image_dir, e.g. only those an app hasn't seen
+                              before; filtered by extension like a walk's. image_dir is still the root that
+                              station_depth and deployment_depth count from, and the listing stage is skipped
 
     Returns:
         files (pd.DataFrame): one row per readable file. With exif=True it also has:
@@ -102,10 +128,13 @@ def build_file_manifest(image_dir: str,
     if not image_dir.is_dir():
         raise FileNotFoundError(f"The given directory: {image_dir}, does not exist.")
 
-    files = Path(image_dir).rglob("*.*") if recursive else Path(image_dir).glob("*.*")
+    walking = file_list is None
+    files = file_list if not walking else Path(image_dir).rglob("*.*") if recursive else Path(image_dir).glob("*.*")
 
     # only keep images, videos and audio
     found = []
+    if walking and progress is not None:
+        progress(ManifestProgress("listing", 0))
     for f in files:
         if should_cancel is not None and should_cancel():
             from animl.streaming import Cancelled  # not at the top: streaming imports this module
@@ -117,7 +146,11 @@ def build_file_manifest(image_dir: str,
             log.debug("Skipping macOS metadata file %s", f)
             continue
         found.append(str(f))
+        if walking and progress is not None and len(found) % PROGRESS_EVERY_FILES == 0:
+            progress(ManifestProgress("listing", len(found)))
     files = found
+    if walking and progress is not None:
+        progress(ManifestProgress("listing", len(found)))
 
     # no files found, return empty dataframe
     if not files:
@@ -151,8 +184,13 @@ def build_file_manifest(image_dir: str,
         # one exiftool process for all videos, starting one per video was most of the time spent on them
         et = None
         exiftool_failed = False
+        if progress is not None:
+            progress(ManifestProgress("reading", 0, len(files)))
         try:
             for i, (filepath, extension) in enumerate(zip(files["filepath"], files["extension"])):
+                # i files are done when the next one starts; the last is reported after the loop
+                if progress is not None and i > 0 and i % PROGRESS_EVERY_FILES == 0:
+                    progress(ManifestProgress("reading", i, len(files)))
                 if should_cancel is not None and should_cancel():
                     from animl.streaming import Cancelled  # not at the top: streaming imports this module
                     raise Cancelled()
@@ -224,6 +262,8 @@ def build_file_manifest(image_dir: str,
         finally:
             if et is not None and et.running:
                 et.terminate()
+        if progress is not None:
+            progress(ManifestProgress("reading", len(files), len(files)))
         details = pd.DataFrame(details, index=files.index, columns=list(EMPTY_DETAILS))
         files = pd.concat([files, details], axis=1)
 
